@@ -9,6 +9,7 @@ local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer
+local updateEsp = nil -- ESP更新関数 (後で定義)
 
 local function Notify(title, text, duration)
     StarterGui:SetCore("SendNotification", {
@@ -498,7 +499,7 @@ local function clearAllHighlights()
     end
 end
 
-local function updateEsp()
+function updateEsp()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local char = plr.Character
@@ -604,6 +605,7 @@ local KEYWORDS = { "coin", "loot", "money", "cash", "treasure", "pickup", "colle
 local TEXT_KEYWORDS = { "loot", "collect", "coin", "pick", "take", "grab", "search" }
 local SURFACE_OFFSET = 3 -- アイテム表面より上に立つ高さ
 local farmSpeed = 1.0 -- 回収テンポ倍率 (0.5～3.0)
+local farmMode = "nearest" -- ファーム方式: "nearest"(近い順) / "random"(ランダム)
 local waitCFrame = nil
 local waitKind = "現在地"
 local lobbyCFrame = nil
@@ -769,6 +771,20 @@ local function stopSpawnWatcher()
     table.clear(queuedSet)
 end
 
+-- 回収順を並べ替える (近い順 / ランダム)
+local function orderTargets(list)
+    if farmMode == "random" then
+        for k = #list, 2, -1 do
+            local j = math.random(1, k)
+            list[k], list[j] = list[j], list[k]
+        end
+    else
+        table.sort(list, function(a, b)
+            return a.dist < b.dist
+        end)
+    end
+end
+
 local function collectSpawnedTargets(hrp)
     local list = {}
     local seenParts = {}
@@ -789,24 +805,20 @@ local function collectSpawnedTargets(hrp)
             table.insert(list, entry)
         end
     end
-    table.sort(list, function(a, b)
-        return a.dist < b.dist
-    end)
+    orderTargets(list)
     return list
 end
 
 local function scanTargets(hrp)
     local list = {}
     local seenParts = {}
-    for _, d in ipairs(workspace:GetDescendants()) do
+    forEachDescendant(workspace, function(d)
         local entry = evaluateCandidate(d, hrp.Position, seenParts)
         if entry then
             table.insert(list, entry)
         end
-    end
-    table.sort(list, function(a, b)
-        return a.dist < b.dist
     end)
+    orderTargets(list)
     return list
 end
 
@@ -2376,6 +2388,18 @@ createButton(mainPage, "ファーム速度を下げる", function()
 end)
 
 
+local farmModeBtn = nil
+farmModeBtn = createButton(mainPage, "ファーム方式: 近い順", function()
+    if farmMode == "nearest" then
+        farmMode = "random"
+        farmModeBtn.Text = "ファーム方式: ランダム"
+    else
+        farmMode = "nearest"
+        farmModeBtn.Text = "ファーム方式: 近い順"
+    end
+    Notify("ファーム方式", (farmMode == "random") and "ランダム" or "近い順", 2)
+end)
+
 createButton(mainPage, "ロビーにテレポート", function()
     if State.AutoFarm then
         State.AutoFarm = false
@@ -2437,7 +2461,7 @@ local function teleportNearPlayer(target)
 end
 
 local function refreshPlayerList()
-    playerListRefreshToken += 1
+    playerListRefreshToken = playerListRefreshToken + 1
     for _, child in ipairs(playerListScroll:GetChildren()) do
         if child:IsA("TextButton") or child.Name == "EmptyPlayerList" then child:Destroy() end
     end
@@ -2652,6 +2676,16 @@ killAllSwitch = createToggle(combatPage, "キルオール", function(on)
         State.KillAll = false
         stopKillAll()
     end
+end)
+
+createButton(combatPage, "キルオーラ範囲を広げる", function()
+    AURA_RANGE = math.min(60, AURA_RANGE + 5)
+    Notify("キルオーラ範囲", AURA_RANGE .. " スタッド", 2)
+end)
+
+createButton(combatPage, "キルオーラ範囲を狭める", function()
+    AURA_RANGE = math.max(5, AURA_RANGE - 5)
+    Notify("キルオーラ範囲", AURA_RANGE .. " スタッド", 2)
 end)
 
 selectTab("メイン")
