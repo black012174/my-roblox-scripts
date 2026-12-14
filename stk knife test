@@ -1,0 +1,340 @@
+-- Survive the Killer | 攻撃の仕組み調査用 (モバイル用)
+-- 武器で攻撃したときにゲームが送る通信と、武器の情報を記録してコピーします
+
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function Notify(title, text, duration)
+    StarterGui:SetCore("SendNotification", {
+        Title = title,
+        Text = text,
+        Duration = duration
+    })
+end
+
+if getgenv().STK_SpyCleanup then
+    pcall(getgenv().STK_SpyCleanup)
+end
+
+local alive = true
+local recording = false
+local logs = {}
+local perKey = {}
+local totalKey = {}
+local MAX_LOGS = 300
+local MAX_PER_KEY = 8
+
+-- 値を短い文字列にする
+local function describe(v, depth)
+    depth = depth or 0
+    local t = typeof(v)
+    if t == "Instance" then
+        return "Instance<" .. v.ClassName .. ">" .. v:GetFullName()
+    elseif t == "string" then
+        return '"' .. string.sub(v, 1, 80) .. '"'
+    elseif t == "Vector3" then
+        return string.format("Vector3(%.1f, %.1f, %.1f)", v.X, v.Y, v.Z)
+    elseif t == "CFrame" then
+        local p = v.Position
+        return string.format("CFrame(%.1f, %.1f, %.1f)", p.X, p.Y, p.Z)
+    elseif t == "table" then
+        if depth >= 2 then
+            return "{...}"
+        end
+        local parts = {}
+        local n = 0
+        for k, val in pairs(v) do
+            n = n + 1
+            if n > 8 then
+                table.insert(parts, "...")
+                break
+            end
+            table.insert(parts, tostring(k) .. "=" .. describe(val, depth + 1))
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    end
+    return t .. ":" .. tostring(v)
+end
+
+-- 通信を1件記録する
+local function record(kind, remote, ...)
+    if not (alive and recording) then
+        return
+    end
+    if typeof(remote) ~= "Instance" then
+        return
+    end
+    local args = table.pack(...)
+    local parts = {}
+    for i = 1, math.min(args.n, 8) do
+        local ok, d = pcall(describe, args[i])
+        table.insert(parts, ok and d or "?")
+    end
+    local name = remote:GetFullName()
+    local key = kind .. " " .. name
+    totalKey[key] = (totalKey[key] or 0) + 1
+    perKey[key] = (perKey[key] or 0) + 1
+    if perKey[key] <= MAX_PER_KEY and #logs < MAX_LOGS then
+        table.insert(logs, string.format("[%.2f] %s(%s)", os.clock(), key, table.concat(parts, ", ")))
+    end
+end
+
+-- ★ここが修正点：全ての FireServer / InvokeServer を __namecall で捕まえる
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+    local method = getnamecallmethod()
+    if alive and recording and not checkcaller() then
+        if method == "FireServer" or method == "fireServer" then
+            pcall(record, "FireServer", self, ...)
+        elseif method == "InvokeServer" or method == "invokeServer" then
+            pcall(record, "InvokeServer", self, ...)
+        end
+    end
+    return oldNamecall(self, ...)
+end))
+
+-- 自分の役割・武器の情報
+local function collectInfo()
+    local lines = {}
+    table.insert(lines, "=== 自分の情報 ===")
+    table.insert(lines, "チーム: " .. tostring(LocalPlayer.Team and LocalPlayer.Team.Name or "なし"))
+    for name, value in pairs(LocalPlayer:GetAttributes()) do
+        table.insert(lines, "属性 " .. name .. " = " .. tostring(value))
+    end
+
+    local char = LocalPlayer.Character
+    if char then
+        for name, value in pairs(char:GetAttributes()) do
+            table.insert(lines, "キャラ属性 " .. name .. " = " .. tostring(value))
+        end
+    end
+
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    table.insert(lines, "=== 装備中のツール ===")
+    if tool then
+        table.insert(lines, tool.Name)
+        for name, value in pairs(tool:GetAttributes()) do
+            table.insert(lines, "  属性 " .. name .. " = " .. tostring(value))
+        end
+        local count = 0
+        for _, d in ipairs(tool:GetDescendants()) do
+            count = count + 1
+            if count > 80 then
+                table.insert(lines, "  ...")
+                break
+            end
+            table.insert(lines, "  " .. d.ClassName .. " : " .. d.Name)
+        end
+    else
+        table.insert(lines, "なし (武器を装備してから、もう一度コピーしてください)")
+    end
+
+    table.insert(lines, "=== バックパックのツール ===")
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if bp then
+        for _, t in ipairs(bp:GetChildren()) do
+            table.insert(lines, t.ClassName .. " : " .. t.Name)
+        end
+    end
+
+    table.insert(lines, "=== 通信の回数 ===")
+    local sorted = {}
+    for key, n in pairs(totalKey) do
+        table.insert(sorted, {key = key, n = n})
+    end
+    table.sort(sorted, function(a, b) return a.n > b.n end)
+    for _, item in ipairs(sorted) do
+        table.insert(lines, item.key .. "  x" .. item.n)
+    end
+
+    table.insert(lines, "=== 通信の記録 ===")
+    for _, line in ipairs(logs) do
+        table.insert(lines, line)
+    end
+    return lines
+end
+
+-- GUI
+local function getGuiParent()
+    local ok, h = pcall(function()
+        return gethui()
+    end)
+    if ok and h then
+        return h
+    end
+    local ok2, cg = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if ok2 and cg then
+        return cg
+    end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "STK_AttackSpy"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = getGuiParent()
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 270, 0, 250)
+frame.Position = UDim2.new(0.5, -135, 0, 40)
+frame.BackgroundColor3 = Color3.fromRGB(20, 20, 22)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -50, 0, 30)
+title.Position = UDim2.new(0, 12, 0, 6)
+title.BackgroundTransparency = 1
+title.Text = "攻撃の調査"
+title.TextColor3 = Color3.fromRGB(235, 235, 235)
+title.TextSize = 16
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -20, 0, 40)
+status.Position = UDim2.new(0, 12, 0, 38)
+status.BackgroundTransparency = 1
+status.Text = "停止中 / 記録 0件"
+status.TextColor3 = Color3.fromRGB(150, 150, 155)
+status.TextSize = 13
+status.Font = Enum.Font.Gotham
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextWrapped = true
+status.Parent = frame
+
+local function makeButton(text, y, color)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -24, 0, 38)
+    b.Position = UDim2.new(0, 12, 0, y)
+    b.BackgroundColor3 = color
+    b.Text = text
+    b.TextColor3 = Color3.fromRGB(255, 255, 255)
+    b.TextSize = 14
+    b.Font = Enum.Font.GothamBold
+    b.Parent = frame
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 8)
+    c.Parent = b
+    return b
+end
+
+local recordBtn = makeButton("記録を開始", 86, Color3.fromRGB(45, 150, 255))
+local copyBtn = makeButton("情報と記録をコピー", 132, Color3.fromRGB(40, 160, 80))
+local clearBtn = makeButton("記録を消す", 178, Color3.fromRGB(70, 70, 76))
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 32, 0, 28)
+closeBtn.Position = UDim2.new(1, -40, 0, 8)
+closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.TextSize = 14
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Parent = frame
+local cc = Instance.new("UICorner")
+cc.CornerRadius = UDim.new(0, 6)
+cc.Parent = closeBtn
+
+-- ドラッグ移動
+local dragging = false
+local dragStart, startPos
+
+title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if input.Position.Y < frame.AbsolutePosition.Y + 40 then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+local function refreshStatus()
+    local total = 0
+    for _, n in pairs(totalKey) do
+        total = total + n
+    end
+    status.Text = (recording and "記録中" or "停止中") .. " / 通信 " .. total .. "件 (保存 " .. #logs .. ")"
+end
+
+task.spawn(function()
+    while alive do
+        refreshStatus()
+        task.wait(0.4)
+    end
+end)
+
+recordBtn.MouseButton1Click:Connect(function()
+    recording = not recording
+    recordBtn.Text = recording and "記録を停止" or "記録を開始"
+    recordBtn.BackgroundColor3 = recording and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(45, 150, 255)
+    Notify("攻撃の調査", recording and "記録を開始しました。武器で攻撃してください" or "記録を停止しました", 3)
+end)
+
+copyBtn.MouseButton1Click:Connect(function()
+    local lines = collectInfo()
+    setclipboard(table.concat(lines, "\n"))
+    Notify("攻撃の調査", #lines .. "行をコピーしました。チャットに貼り付けてください", 4)
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+    table.clear(logs)
+    table.clear(perKey)
+    table.clear(totalKey)
+    Notify("攻撃の調査", "記録を消しました", 2)
+end)
+
+local function cleanup()
+    alive = false
+    recording = false
+    if screenGui then
+        screenGui:Destroy()
+    end
+    getgenv().STK_SpyCleanup = nil
+end
+
+getgenv().STK_SpyCleanup = cleanup
+
+closeBtn.MouseButton1Click:Connect(cleanup)
+
+Notify("攻撃の調査", "読み込み完了", 3)
