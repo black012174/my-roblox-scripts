@@ -325,28 +325,25 @@ local function getKillerRoots()
     return roots
 end
 
--- 一番安全なサバイバーのHRPを取得（キラーから最も遠い味方サバイバー）
-local function getSafestSurvivorRoot()
-    local killerRoots = getKillerRoots()
+-- 一番近いサバイバーのHRPを取得（ダウンしておらず生きている味方のうち、自分から一番近い相手）
+local function getNearestSurvivorRoot()
+    local char = LocalPlayer.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then
+        return nil
+    end
     local bestRoot = nil
-    local bestSafetyScore = -math.huge
+    local bestDist = math.huge
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not isKiller(plr) and not isDowned(plr) then
-            local char = plr.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local pchar = plr.Character
+            local hum = pchar and pchar:FindFirstChildOfClass("Humanoid")
+            local root = pchar and pchar:FindFirstChild("HumanoidRootPart")
             if hum and hum.Health > 0 and root then
-                local minKillerDist = math.huge
-                for _, kRoot in ipairs(killerRoots) do
-                    local d = (root.Position - kRoot.Position).Magnitude
-                    if d < minKillerDist then
-                        minKillerDist = d
-                    end
-                end
-                local score = (minKillerDist == math.huge) and 10000 or minKillerDist
-                if score > bestSafetyScore then
-                    bestSafetyScore = score
+                local d = (root.Position - myRoot.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
                     bestRoot = root
                 end
             end
@@ -401,36 +398,51 @@ local function tryHealAction(hrp)
     end
 end
 
--- ダウン中の味方を探し、キラーから十分離れている場合だけ救助を試みる
-local function getSafestDownedSurvivor()
+-- ダウン中の味方を探す。自分に一番近いダウン中のプレイヤーを最優先で救助対象にする。
+-- ただし、キラーのすぐそば（15スタッド以内）にいる相手は、よほど他に対象がいない限り後回しにする。
+local function getNearestDownedSurvivor()
     local killerRoots = getKillerRoots()
-    local bestPlayer, bestRoot, bestDistance = nil, nil, -math.huge
+    local char = LocalPlayer.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then
+        return nil, nil
+    end
+
+    local bestPlayer, bestRoot, bestDist = nil, nil, math.huge
+    local fallbackPlayer, fallbackRoot, fallbackDist = nil, nil, math.huge
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not isKiller(plr) and isDowned(plr) then
-            local char = plr.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local pchar = plr.Character
+            local hum = pchar and pchar:FindFirstChildOfClass("Humanoid")
+            local root = pchar and pchar:FindFirstChild("HumanoidRootPart")
             if hum and hum.Health > 0 and root then
+                local dist = (root.Position - myRoot.Position).Magnitude
                 local nearestKiller = math.huge
-                for _, killerRoot in ipairs(killerRoots) do
-                    local distance = (root.Position - killerRoot.Position).Magnitude
-                    if distance < nearestKiller then
-                        nearestKiller = distance
+                for _, kRoot in ipairs(killerRoots) do
+                    local kd = (root.Position - kRoot.Position).Magnitude
+                    if kd < nearestKiller then
+                        nearestKiller = kd
                     end
                 end
-                -- キラーが近い相手への無理な救助は避ける
-                if nearestKiller == math.huge or nearestKiller >= 35 then
-                    local score = nearestKiller == math.huge and 100000 or nearestKiller
-                    if score > bestDistance then
-                        bestPlayer, bestRoot, bestDistance = plr, root, score
+                if nearestKiller == math.huge or nearestKiller >= 15 then
+                    if dist < bestDist then
+                        bestDist = dist
+                        bestPlayer, bestRoot = plr, root
                     end
+                end
+                if dist < fallbackDist then
+                    fallbackDist = dist
+                    fallbackPlayer, fallbackRoot = plr, root
                 end
             end
         end
     end
 
-    return bestPlayer, bestRoot, bestDistance
+    if bestPlayer then
+        return bestPlayer, bestRoot
+    end
+    return fallbackPlayer, fallbackRoot
 end
 
 local function tryRescuePrompt(targetRoot)
@@ -604,6 +616,7 @@ end)
 local KEYWORDS = { "coin", "loot", "money", "cash", "treasure", "pickup", "collect" }
 local TEXT_KEYWORDS = { "loot", "collect", "coin", "pick", "take", "grab", "search" }
 local SURFACE_OFFSET = 3 -- アイテム表面より上に立つ高さ
+local walkSpeedValue = 24 -- 移動速度アップがONのときに使う速度
 local farmSpeed = 1.0 -- 回収テンポ倍率 (0.5～3.0)
 local farmMode = "nearest" -- ファーム方式: "nearest"(近い順) / "random"(ランダム)
 local waitCFrame = nil
@@ -1215,7 +1228,7 @@ local function startAutoReviveMove()
                         stopLock()
                     end
 
-                    local safeRoot = getSafestSurvivorRoot()
+                    local safeRoot = getNearestSurvivorRoot()
                     if safeRoot and safeRoot.Parent then
                         local targetCF = safeRoot.CFrame * CFrame.new(0, 0, -3)
                         if lockConn and lockCFrame then
@@ -1227,13 +1240,13 @@ local function startAutoReviveMove()
                         tryHealAction(hrp)
 
                         if not wasDown or (os.clock() - lastNotify > 4) then
-                            Notify("ダウン自動移動", "一番安全なサバイバーの近くへ移動しました", 3)
+                            Notify("ダウン自動移動", "一番近いサバイバーの近くへ移動しました", 3)
                             lastNotify = os.clock()
                         end
                         wasDown = true
                     else
                         if not wasDown or (os.clock() - lastNotify > 5) then
-                            Notify("ダウン自動移動", "安全なサバイバーが見つかりません", 3)
+                            Notify("ダウン自動移動", "近くにサバイバーが見つかりません", 3)
                             lastNotify = os.clock()
                         end
                         wasDown = true
@@ -1275,7 +1288,7 @@ local function startAutoRescueSurvivors()
         local lastTarget = nil
         local lastAttempt = 0
         while State.AutoRescueSurvivors and autoRescueToken == myToken do
-            local targetPlayer, targetRoot = getSafestDownedSurvivor()
+            local targetPlayer, targetRoot = getNearestDownedSurvivor()
             local myChar = LocalPlayer.Character
             local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
             if targetPlayer and targetRoot and myRoot then
@@ -1804,75 +1817,62 @@ local function startLootEsp()
     end)
 end
 
--- 戦闘 (キルオーラ / キルオール) : 自分がキラーなら生存者、生存者ならキラーが対象
+-- 戦闘 (キルオーラ / キルオール) : KnifeSlashEvent を使い、自分がキラーのときだけ動作する
 local AURA_RANGE = 15 -- キルオーラが届く距離 (スタッド)
 local combatToken = 0
 local killAllToken = 0
 local killAllSavedCFrame = nil
-local lastHit = {}
-local noWeaponNotified = false
-local WEAPON_WORDS = { "knife", "sword", "axe", "bat", "weapon", "hammer", "machete", "blade", "katana", "spear", "gun" }
+local lastSlash = 0
+local SLASH_INTERVAL = 0.12
+local noKnifeNotified = false
 
--- 攻撃対象のプレイヤー一覧 (生きている反対陣営のみ)
-local function combatTargets()
-    local list = {}
-    local iAmKiller = isKiller(LocalPlayer)
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and isKiller(plr) ~= iAmKiller then
-            local tc = plr.Character
-            local thum = tc and tc:FindFirstChildOfClass("Humanoid")
-            if thum and thum.Health > 0 and tc:FindFirstChild("HumanoidRootPart") then
-                table.insert(list, plr)
-            end
-        end
-    end
-    return list
-end
-
--- 装備中の武器を返す (なければ、名前が武器らしいものを装備する)
-local function getWeapon()
+-- 自分のナイフに付いている KnifeSlashEvent を取得する
+local function getKnifeEvent()
     local char = LocalPlayer.Character
     if not char then
         return nil
     end
-    local tool = char:FindFirstChildOfClass("Tool")
-    if tool then
-        return tool
+    local knife = char:FindFirstChild("Knife")
+    if knife then
+        local ev = knife:FindFirstChild("KnifeSlashEvent")
+        if ev and ev:IsA("RemoteEvent") then
+            return ev
+        end
     end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-    if hum and bp then
-        for _, t in ipairs(bp:GetChildren()) do
-            if t:IsA("Tool") and textHas(t.Name, WEAPON_WORDS) then
-                pcall(function()
-                    hum:EquipTool(t)
-                end)
-                return t
-            end
+    -- 念のため子孫からも探す
+    for _, d in ipairs(char:GetDescendants()) do
+        if d.Name == "KnifeSlashEvent" and d:IsA("RemoteEvent") then
+            return d
         end
     end
     return nil
 end
 
--- 1回の攻撃 (ツールを振り、武器の当たり判定を相手に触れさせる)
-local function attackTarget(tool, targetChar)
-    pcall(function()
-        tool:Activate()
-    end)
-    local handle = tool:FindFirstChild("Handle") or tool:FindFirstChildWhichIsA("BasePart")
-    if handle then
-        for _, name in ipairs({ "HumanoidRootPart", "Head" }) do
-            local p = targetChar:FindFirstChild(name)
-            if p and p:IsA("BasePart") then
-                pcall(function()
-                    firetouchinterest(handle, p, 0)
-                end)
-                pcall(function()
-                    firetouchinterest(handle, p, 1)
-                end)
+-- 攻撃対象の生存者一覧 (自分がキラーのときだけ有効)
+local function combatTargets(range)
+    local list = {}
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        return list
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and not isKiller(plr) and not isDowned(plr) then
+            local tc = plr.Character
+            local troot = tc and tc:FindFirstChild("HumanoidRootPart")
+            local thum = tc and tc:FindFirstChildOfClass("Humanoid")
+            if troot and thum and thum.Health > 0 then
+                local dist = (troot.Position - hrp.Position).Magnitude
+                if dist <= range then
+                    table.insert(list, { plr = plr, root = troot, dist = dist })
+                end
             end
         end
     end
+    table.sort(list, function(a, b)
+        return a.dist < b.dist
+    end)
+    return list
 end
 
 local function startKillAura()
@@ -1880,36 +1880,32 @@ local function startKillAura()
     local myToken = combatToken
     task.spawn(function()
         while State.KillAura and combatToken == myToken do
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                local tool = getWeapon()
-                if tool then
-                    noWeaponNotified = false
-                    for _, plr in ipairs(combatTargets()) do
-                        local tc = plr.Character
-                        local troot = tc and tc:FindFirstChild("HumanoidRootPart")
-                        if troot and (troot.Position - hrp.Position).Magnitude <= AURA_RANGE then
-                            local last = lastHit[plr]
-                            if not last or os.clock() - last > 0.25 then
-                                lastHit[plr] = os.clock()
-                                attackTarget(tool, tc)
-                            end
+            if isKiller(LocalPlayer) then
+                local nearby = combatTargets(AURA_RANGE)
+                if #nearby > 0 then
+                    local ev = getKnifeEvent()
+                    if ev then
+                        noKnifeNotified = false
+                        local now = os.clock()
+                        if now - lastSlash >= SLASH_INTERVAL then
+                            lastSlash = now
+                            pcall(function()
+                                ev:FireServer()
+                            end)
                         end
+                    elseif not noKnifeNotified then
+                        noKnifeNotified = true
+                        Notify("キルオーラ", "ナイフを装備してください", 4)
                     end
-                elseif not noWeaponNotified then
-                    noWeaponNotified = true
-                    Notify("キルオーラ", "武器を装備してください", 4)
                 end
             end
-            task.wait(0.1)
+            task.wait(0.05)
         end
     end)
 end
 
 local function stopKillAura()
     combatToken = combatToken + 1
-    table.clear(lastHit)
 end
 
 local function startKillAll()
@@ -1923,50 +1919,52 @@ local function startKillAll()
 
     task.spawn(function()
         while State.KillAll and killAllToken == myToken do
-            local ch = LocalPlayer.Character
-            local root = ch and ch:FindFirstChild("HumanoidRootPart")
-            if root then
-                local tool = getWeapon()
-                if tool then
-                    noWeaponNotified = false
-                    local targets = combatTargets()
+            if not isKiller(LocalPlayer) then
+                if not noKnifeNotified then
+                    noKnifeNotified = true
+                    Notify("キルオール", "キラーのときだけ使えます", 4)
+                end
+                task.wait(0.5)
+            else
+                local ev = getKnifeEvent()
+                if not ev then
+                    if not noKnifeNotified then
+                        noKnifeNotified = true
+                        Notify("キルオール", "ナイフを装備してください", 4)
+                    end
+                    task.wait(0.5)
+                else
+                    noKnifeNotified = false
+                    local targets = combatTargets(math.huge)
                     if #targets == 0 then
                         task.wait(0.5)
                     end
-                    for _, plr in ipairs(targets) do
+                    for _, t in ipairs(targets) do
                         if not (State.KillAll and killAllToken == myToken) then
                             break
                         end
-                        local tc = plr.Character
-                        local troot = tc and tc:FindFirstChild("HumanoidRootPart")
-                        local thum = tc and tc:FindFirstChildOfClass("Humanoid")
-                        if troot and thum and thum.Health > 0 then
-                            local started = os.clock()
-                            -- 倒すか、2.5秒たつまで、相手の後ろについて攻撃し続ける
-                            while State.KillAll and killAllToken == myToken and thum.Health > 0 and troot.Parent and os.clock() - started < 2.5 do
-                                local cr = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                                if not cr then
-                                    break
-                                end
-                                cr.AssemblyLinearVelocity = Vector3.zero
-                                cr.CFrame = troot.CFrame * CFrame.new(0, 0, 3)
-                                local t2 = getWeapon()
-                                if t2 then
-                                    attackTarget(t2, tc)
-                                end
-                                task.wait(0.1)
+                        local plr, troot = t.plr, t.root
+                        local thum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+                        local started = os.clock()
+                        -- 倒すか、2.5秒たつまで、相手の近くで斬り続ける
+                        while State.KillAll and killAllToken == myToken and thum and thum.Health > 0 and troot.Parent and os.clock() - started < 2.5 do
+                            local cr = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                            if not cr then
+                                break
                             end
+                            cr.AssemblyLinearVelocity = Vector3.zero
+                            cr.CFrame = troot.CFrame * CFrame.new(0, 0, 3)
+                            local now = os.clock()
+                            if now - lastSlash >= SLASH_INTERVAL then
+                                lastSlash = now
+                                pcall(function()
+                                    ev:FireServer()
+                                end)
+                            end
+                            task.wait(0.1)
                         end
                     end
-                else
-                    if not noWeaponNotified then
-                        noWeaponNotified = true
-                        Notify("キルオール", "武器を装備してください", 4)
-                    end
-                    task.wait(0.5)
                 end
-            else
-                task.wait(0.5)
             end
             task.wait(0.1)
         end
@@ -1992,7 +1990,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if hum and hum.Health > 0 then
-            hum.WalkSpeed = 24
+            hum.WalkSpeed = walkSpeedValue
         end
     end
     if acc >= 0.3 then
@@ -2556,7 +2554,7 @@ createToggle(mainPage, "ダウン時 自動移動", function(on)
 end)
 
 
-createToggle(mainPage, "生存者 自動救助", function(on)
+createToggle(mainPage, "ダウン生存者 自動救助", function(on)
     State.AutoRescueSurvivors = on
     if on then
         startAutoRescueSurvivors()
@@ -2597,18 +2595,43 @@ local afkSwitch = createToggle(mainPage, "Anti-AFK", function(on)
 end)
 afkSwitch.set(true)
 
-createToggle(mainPage, "移動速度アップ (24)", function(on)
+local walkToggle = nil
+walkToggle = createToggle(mainPage, "移動速度アップ", function(on)
     State.WalkSpeedEnabled = on
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if hum then
         if on then
-            hum.WalkSpeed = 24
+            hum.WalkSpeed = walkSpeedValue
         else
             hum.WalkSpeed = 16
         end
     end
-    Notify("移動速度", on and "速度を24にしました" or "通常速度に戻しました", 2)
+    Notify("移動速度", on and ("速度を" .. walkSpeedValue .. "にしました") or "通常速度に戻しました", 2)
+end)
+
+createButton(mainPage, "歩行速度を上げる", function()
+    walkSpeedValue = math.min(80, walkSpeedValue + 2)
+    if State.WalkSpeedEnabled then
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.WalkSpeed = walkSpeedValue
+        end
+    end
+    Notify("歩行速度", walkSpeedValue, 2)
+end)
+
+createButton(mainPage, "歩行速度を下げる", function()
+    walkSpeedValue = math.max(16, walkSpeedValue - 2)
+    if State.WalkSpeedEnabled then
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.WalkSpeed = walkSpeedValue
+        end
+    end
+    Notify("歩行速度", walkSpeedValue, 2)
 end)
 
 createButton(mainPage, "現在地をロビー待機位置に登録", function()
