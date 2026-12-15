@@ -2619,7 +2619,7 @@ createButton(mainPage, "歩行速度を上げる", function()
             hum.WalkSpeed = walkSpeedValue
         end
     end
-    Notify("歩行速度", walkSpeedValue, 2)
+    Notify("歩行速度", "現在の速度: " .. walkSpeedValue .. (State.WalkSpeedEnabled and "" or " (OFF中。ONにすると反映されます)"), 2)
 end)
 
 createButton(mainPage, "歩行速度を下げる", function()
@@ -2631,7 +2631,7 @@ createButton(mainPage, "歩行速度を下げる", function()
             hum.WalkSpeed = walkSpeedValue
         end
     end
-    Notify("歩行速度", walkSpeedValue, 2)
+    Notify("歩行速度", "現在の速度: " .. walkSpeedValue .. (State.WalkSpeedEnabled and "" or " (OFF中。ONにすると反映されます)"), 2)
 end)
 
 createButton(mainPage, "現在地をロビー待機位置に登録", function()
