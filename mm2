@@ -170,6 +170,140 @@ task.spawn(function()
 end)
 
 ----------------------------------------------------------------
+-- オートファーム本体
+----------------------------------------------------------------
+local waitingNextRound = false -- 死んだあと、次の試合まで止めている間はtrue
+local roundEnded = false       -- 待機中に、コインが一度なくなったか(試合が終わったか)
+local farming = false          -- 今ラウンドでコインを取りに行ったか
+local visitTries = setmetatable({}, {__mode = "k"})
+
+local function resetVisits()
+    visitTries = setmetatable({}, {__mode = "k"})
+end
+
+-- 今マップにあるコインの数
+local function countCoins()
+    local n = 0
+    for _, map in ipairs(workspace:GetChildren()) do
+        local container = map:FindFirstChild("CoinContainer")
+        if container then
+            for _, coin in ipairs(container:GetChildren()) do
+                if coin:IsA("BasePart") then
+                    n = n + 1
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- まだ挑戦回数が残っている一番近いコインを返す
+local function getNearestCoin(hrp)
+    local nearest, nearestDist = nil, math.huge
+    for _, map in ipairs(workspace:GetChildren()) do
+        local container = map:FindFirstChild("CoinContainer")
+        if container then
+            for _, coin in ipairs(container:GetChildren()) do
+                if coin:IsA("BasePart") and coin.Parent and (visitTries[coin] or 0) < MAX_TRIES then
+                    local dist = (coin.Position - hrp.Position).Magnitude
+                    if dist < nearestDist then
+                        nearest, nearestDist = coin, dist
+                    end
+                end
+            end
+        end
+    end
+    return nearest
+end
+
+-- 死んだら、次の試合が始まるまでファームを止める
+local function watchDeath(char)
+    local hum = char:WaitForChild("Humanoid", 10)
+    if hum then
+        hum.Died:Connect(function()
+            if FarmEnabled then
+                waitingNextRound = true
+                roundEnded = false
+                farming = false
+                Notify("オートファーム", "死んだので次の試合まで止めます", 3)
+            end
+        end)
+    end
+end
+
+if LocalPlayer.Character then
+    task.spawn(watchDeath, LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(watchDeath)
+
+task.spawn(function()
+    while task.wait(LOOP_DELAY) do
+        if FarmEnabled then
+            pcall(function()
+                -- 死んだあとは、コインが一度なくなり、再び出る(次の試合)まで待つ
+                if waitingNextRound then
+                    if countCoins() == 0 then
+                        roundEnded = true
+                    elseif roundEnded then
+                        waitingNextRound = false
+                        roundEnded = false
+                        resetVisits()
+                        Notify("オートファーム", "次の試合を検出したので再開します", 3)
+                    end
+                    if waitingNextRound then return end
+                end
+
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not hrp or not hum or hum.Health <= 0 then return end
+
+                local coin = getNearestCoin(hrp)
+                if not coin then
+                    -- コインを取りに行ったあとに無くなったら、リセットして待機所へ戻る
+                    if farming then
+                        farming = false
+                        resetVisits()
+                        Notify("オートファーム", "コインがなくなったので待機所へ戻ります", 3)
+                        hum.Health = 0
+                    end
+                    return
+                end
+
+                farming = true
+                visitTries[coin] = (visitTries[coin] or 0) + 1
+
+                -- コインに向かって歩く
+                local startTime = os.clock()
+                local lastCheck = os.clock()
+                local lastPos = hrp.Position
+                hum:MoveTo(coin.Position)
+
+                while FarmEnabled and coin.Parent and hum.Health > 0
+                    and os.clock() - startTime < MOVE_TIMEOUT do
+                    local flat = Vector3.new(
+                        coin.Position.X - hrp.Position.X,
+                        0,
+                        coin.Position.Z - hrp.Position.Z
+                    ).Magnitude
+                    if flat < ARRIVE_DISTANCE then break end
+
+                    -- 1秒ほとんど動けていなければジャンプする(段差などで引っかかったとき)
+                    if os.clock() - lastCheck > 1 then
+                        if (hrp.Position - lastPos).Magnitude < 1 then
+                            hum.Jump = true
+                        end
+                        lastPos = hrp.Position
+                        lastCheck = os.clock()
+                    end
+
+                    task.wait(0.1)
+                end
+            end)
+        end
+    end
+end)
+----------------------------------------------------------------
 -- Gui (モバイル用)
 ----------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
