@@ -156,6 +156,8 @@ local underground = false
 local returnCFrame = nil
 local lastChar = nil
 local currentTween = nil
+local holdCFrame = nil -- 地下で今いる位置(毎フレーム固定する)
+local moveTarget = nil -- 向かっているコインの下の位置
 local visitTries = setmetatable({}, {__mode = "k"})
 
 local function resetVisits()
@@ -190,6 +192,42 @@ local function setNoCollide(char)
     end
 end
 
+-- 回収中は毎フレーム位置を直接決めて、勝手に浮き上がらないようにする
+RunService.Heartbeat:Connect(function(dt)
+    if CoinEnabled and underground and holdCFrame and moveTarget then
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local cur = holdCFrame.Position
+            local diff = moveTarget - cur
+            local step = MOVE_SPEED * dt
+            if diff.Magnitude <= step then
+                cur = moveTarget
+            else
+                cur = cur + diff.Unit * step
+            end
+            holdCFrame = CFrame.new(cur)
+            hrp.CFrame = holdCFrame
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
+    end
+end)
+
+-- Humanoidが毎フレーム当たり判定を元に戻すため、回収中は毎フレーム切り直す
+-- (これをしないと、地下で床に押し出されて上に飛んでしまう)
+RunService.Stepped:Connect(function()
+    if CoinEnabled and underground then
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetChildren()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+end)
+
 -- 地下で落ちないように位置を保つ(固定すると触れた判定が飛ばないため、固定はしない)
 local function addFreeze(hrp)
     if not hrp:FindFirstChild("MM2_Freeze") then
@@ -217,6 +255,8 @@ local function returnToSurface()
                 currentTween = nil
             end
             removeFreeze(hrp)
+            local humanoid = char:FindFirstChildOfClass("Humanoid")
+            if humanoid then humanoid.PlatformStand = false end
             if returnCFrame then
                 hrp.CFrame = returnCFrame
             end
@@ -225,6 +265,8 @@ local function returnToSurface()
     end
     underground = false
     returnCFrame = nil
+    holdCFrame = nil
+    moveTarget = nil
     resetVisits()
 end
 
@@ -242,6 +284,8 @@ task.spawn(function()
                     lastChar = char
                     underground = false
                     returnCFrame = nil
+                    holdCFrame = nil
+                    moveTarget = nil
                     resetVisits()
                 end
 
@@ -253,6 +297,9 @@ task.spawn(function()
                         returnCFrame = nil
                         resetVisits()
                         removeFreeze(hrp)
+                        holdCFrame = nil
+                        moveTarget = nil
+                        hum.PlatformStand = false
                         hrp.Anchored = false
                         Notify("コイン自動回収", "コインがなくなったので待機所へ戻ります", 3)
                         hum.Health = 0
@@ -268,6 +315,7 @@ task.spawn(function()
                 setNoCollide(char)
                 hrp.Anchored = false
                 addFreeze(hrp)
+                hum.PlatformStand = true
                 hrp.AssemblyLinearVelocity = Vector3.zero
                 hrp.AssemblyAngularVelocity = Vector3.zero
 
@@ -279,17 +327,17 @@ task.spawn(function()
                 end
 
                 -- 瞬間移動ではなく、地下を滑らかに移動する
-                local targetCFrame = CFrame.new(coin.Position.X, targetY, coin.Position.Z)
-                local dist = (targetCFrame.Position - hrp.Position).Magnitude
-                if dist > 1 then
-                    currentTween = TweenService:Create(
-                        hrp,
-                        TweenInfo.new(dist / MOVE_SPEED, Enum.EasingStyle.Linear),
-                        {CFrame = targetCFrame}
-                    )
-                    currentTween:Play()
-                    currentTween.Completed:Wait()
-                    currentTween = nil
+                if not holdCFrame then
+                    holdCFrame = CFrame.new(hrp.Position)
+                end
+                moveTarget = Vector3.new(coin.Position.X, targetY, coin.Position.Z)
+
+                -- 到着するまで待つ(最大5秒)
+                local waitStart = os.clock()
+                while CoinEnabled and moveTarget
+                    and (holdCFrame.Position - moveTarget).Magnitude > 0.5
+                    and os.clock() - waitStart < 5 do
+                    task.wait()
                 end
 
                 -- コインに触れた判定を送る
