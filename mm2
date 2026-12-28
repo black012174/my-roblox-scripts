@@ -36,6 +36,8 @@ local UNDER_OFFSET = 2
 local SAFE_MARGIN = 30
 -- 1枚ごとの待機時間(秒)
 local COLLECT_DELAY = 0.2
+-- 地下での移動速度(スタッド/秒)。invalid positionが出る場合は小さくする
+local MOVE_SPEED = 35
 -- 同じコインに何回まで挑戦するか(取れないコインで止まらないため)
 local MAX_TRIES = 3
 
@@ -153,6 +155,7 @@ end)
 local underground = false
 local returnCFrame = nil
 local lastChar = nil
+local currentTween = nil
 local visitTries = setmetatable({}, {__mode = "k"})
 
 local function resetVisits()
@@ -209,6 +212,10 @@ local function returnToSurface()
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         if hrp then
+            if currentTween then
+                currentTween:Cancel()
+                currentTween = nil
+            end
             removeFreeze(hrp)
             if returnCFrame then
                 hrp.CFrame = returnCFrame
@@ -271,7 +278,19 @@ task.spawn(function()
                     targetY = floorLimit
                 end
 
-                hrp.CFrame = CFrame.new(coin.Position.X, targetY, coin.Position.Z)
+                -- 瞬間移動ではなく、地下を滑らかに移動する
+                local targetCFrame = CFrame.new(coin.Position.X, targetY, coin.Position.Z)
+                local dist = (targetCFrame.Position - hrp.Position).Magnitude
+                if dist > 1 then
+                    currentTween = TweenService:Create(
+                        hrp,
+                        TweenInfo.new(dist / MOVE_SPEED, Enum.EasingStyle.Linear),
+                        {CFrame = targetCFrame}
+                    )
+                    currentTween:Play()
+                    currentTween.Completed:Wait()
+                    currentTween = nil
+                end
 
                 -- コインに触れた判定を送る
                 if firetouchinterest then
@@ -294,7 +313,7 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.Parent = guiParent
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 220, 0, 150)
+Main.Size = UDim2.new(0, 220, 0, 200)
 Main.Position = UDim2.new(0.5, -110, 0.3, 0)
 Main.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
 Main.BorderSizePixel = 0
@@ -329,7 +348,7 @@ Instance.new("UICorner", CloseButton).CornerRadius = UDim.new(0, 6)
 -- 閉じたときに出る小さなアイコン
 local IconButton = Instance.new("TextButton")
 IconButton.Size = UDim2.new(0, 46, 0, 46)
-IconButton.Position = Main.Position
+IconButton.Position = UDim2.new(0, 10, 0.5, -23)
 IconButton.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 IconButton.BorderSizePixel = 0
 IconButton.Text = "MM2"
@@ -341,7 +360,6 @@ IconButton.Parent = ScreenGui
 Instance.new("UICorner", IconButton).CornerRadius = UDim.new(1, 0)
 
 CloseButton.MouseButton1Click:Connect(function()
-    IconButton.Position = Main.Position
     Main.Visible = false
     IconButton.Visible = true
 end)
@@ -362,7 +380,6 @@ IconButton.InputBegan:Connect(function(input)
             if input.UserInputState == Enum.UserInputState.End then
                 iconDragging = false
                 if not iconMoved then
-                    Main.Position = IconButton.Position
                     IconButton.Visible = false
                     Main.Visible = true
                 end
@@ -410,6 +427,51 @@ end
 
 local EspButton = makeButton("役職ESP", 46)
 local CoinButton = makeButton("コイン回収", 98)
+
+-- 移動速度を変えるボタン
+local SPEED_STEP = 5
+local SPEED_MIN = 5
+local SPEED_MAX = 100
+
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.Size = UDim2.new(0, 110, 0, 40)
+SpeedLabel.Position = UDim2.new(0, 10, 0, 152)
+SpeedLabel.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+SpeedLabel.BorderSizePixel = 0
+SpeedLabel.Text = "速度: " .. MOVE_SPEED
+SpeedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+SpeedLabel.TextSize = 17
+SpeedLabel.Font = Enum.Font.GothamBold
+SpeedLabel.Parent = Main
+Instance.new("UICorner", SpeedLabel).CornerRadius = UDim.new(0, 8)
+
+local function makeSpeedButton(text, posX)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 38, 0, 40)
+    btn.Position = UDim2.new(0, posX, 0, 152)
+    btn.BackgroundColor3 = Color3.fromRGB(70, 90, 160)
+    btn.BorderSizePixel = 0
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.TextSize = 22
+    btn.Font = Enum.Font.GothamBold
+    btn.Parent = Main
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+    return btn
+end
+
+local SpeedDownButton = makeSpeedButton("−", 126)
+local SpeedUpButton = makeSpeedButton("+", 168)
+
+SpeedDownButton.MouseButton1Click:Connect(function()
+    MOVE_SPEED = math.max(SPEED_MIN, MOVE_SPEED - SPEED_STEP)
+    SpeedLabel.Text = "速度: " .. MOVE_SPEED
+end)
+
+SpeedUpButton.MouseButton1Click:Connect(function()
+    MOVE_SPEED = math.min(SPEED_MAX, MOVE_SPEED + SPEED_STEP)
+    SpeedLabel.Text = "速度: " .. MOVE_SPEED
+end)
 
 local function setButtonState(btn, label, state)
     btn.Text = label .. ": " .. (state and "ON" or "OFF")
