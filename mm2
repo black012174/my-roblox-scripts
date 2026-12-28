@@ -1,6 +1,7 @@
 -- MM2 オートファーム (歩いてコインを集める / モバイル用Gui)
 
 local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
@@ -28,6 +29,8 @@ local FarmEnabled = false
 local ARRIVE_DISTANCE = 3
 -- 1枚のコインに向かう最大時間(秒)
 local MOVE_TIMEOUT = 6
+-- 壁をよける道を歩く最大時間(秒)
+local PATH_TIMEOUT = 15
 -- 同じコインに何回まで挑戦するか(行けないコインで止まらないため)
 local MAX_TRIES = 2
 -- ループの待機時間(秒)
@@ -137,7 +140,39 @@ task.spawn(function()
                 farming = true
                 visitTries[coin] = (visitTries[coin] or 0) + 1
 
-                -- コインに向かって歩く
+                -- 壁をよけるため、道を探して曲がり角ごとに歩く
+                local path = PathfindingService:CreatePath({
+                    AgentRadius = 2,
+                    AgentHeight = 5,
+                    AgentCanJump = true,
+                })
+                local pathOk = pcall(function()
+                    path:ComputeAsync(hrp.Position, coin.Position)
+                end)
+                if pathOk and path.Status == Enum.PathStatus.Success then
+                    local pathStart = os.clock()
+                    for _, wp in ipairs(path:GetWaypoints()) do
+                        if not (FarmEnabled and coin.Parent and hum.Health > 0) then break end
+                        if os.clock() - pathStart > PATH_TIMEOUT then break end
+                        if wp.Action == Enum.PathWaypointAction.Jump then
+                            hum.Jump = true
+                        end
+                        hum:MoveTo(wp.Position)
+                        local wpStart = os.clock()
+                        while FarmEnabled and coin.Parent and hum.Health > 0
+                            and os.clock() - wpStart < 2 do
+                            local flatToWp = Vector3.new(
+                                wp.Position.X - hrp.Position.X,
+                                0,
+                                wp.Position.Z - hrp.Position.Z
+                            ).Magnitude
+                            if flatToWp < 2.5 then break end
+                            task.wait(0.05)
+                        end
+                    end
+                end
+
+                -- 最後は、コインに向かって歩く
                 local startTime = os.clock()
                 local lastCheck = os.clock()
                 local lastPos = hrp.Position
