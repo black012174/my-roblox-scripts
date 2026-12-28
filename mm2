@@ -28,11 +28,13 @@ local FarmEnabled = false
 -- コインに着いたとみなす距離(横方向)
 local ARRIVE_DISTANCE = 3
 -- 1枚のコインに向かう最大時間(秒)
-local MOVE_TIMEOUT = 6
--- 壁をよける道を歩く最大時間(秒)
-local PATH_TIMEOUT = 15
--- 同じコインに何回まで挑戦するか(行けないコインで止まらないため)
-local MAX_TRIES = 2
+local MOVE_TIMEOUT = 20
+-- 曲がり角1つに向かう最大時間(秒)。過ぎたら道を探し直す
+local WAYPOINT_TIMEOUT = 2.5
+-- 道を探し直す最大回数
+local PATH_RETRIES = 4
+-- 取れなかったコインに何回まで挑戦するか(行けないコインで止まらないため)
+local MAX_TRIES = 3
 -- ループの待機時間(秒)
 local LOOP_DELAY = 0.1
 
@@ -103,6 +105,93 @@ if LocalPlayer.Character then
 end
 LocalPlayer.CharacterAdded:Connect(watchDeath)
 
+----------------------------------------------------------------
+-- 歩き方(壁をよけ、段差を越える)
+----------------------------------------------------------------
+local function flatDistance(a, b)
+    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+local function isActive(coin, hum)
+    return FarmEnabled and coin.Parent ~= nil and hum.Health > 0
+end
+
+-- 曲がり角1つへ歩く。着いたらtrue、時間切れならfalse
+local function walkToWaypoint(wp, hrp, hum, coin)
+    -- 足元の高さ。曲がり角が1.5スタッド以上高ければ、段差としてジャンプする
+    local footY = hrp.Position.Y - (hum.HipHeight + hrp.Size.Y / 2)
+    if wp.Action == Enum.PathWaypointAction.Jump or wp.Position.Y - footY > 1.5 then
+        hum.Jump = true
+    end
+
+    hum:MoveTo(wp.Position)
+
+    local startTime = os.clock()
+    local lastCheck = os.clock()
+    local lastPos = hrp.Position
+    while isActive(coin, hum) and os.clock() - startTime < WAYPOINT_TIMEOUT do
+        if flatDistance(wp.Position, hrp.Position) < 2.5 then
+            return true
+        end
+        -- 0.4秒ほとんど動けていなければジャンプする(段差・角に引っかかったとき)
+        if os.clock() - lastCheck > 0.4 then
+            if (hrp.Position - lastPos).Magnitude < 0.5 then
+                hum.Jump = true
+            end
+            lastPos = hrp.Position
+            lastCheck = os.clock()
+        end
+        task.wait(0.05)
+    end
+    return false
+end
+
+-- コインまで歩く。途中で動けなくなったら、道を探し直す
+local function walkToCoin(coin, hrp, hum)
+    local startTime = os.clock()
+
+    for _ = 1, PATH_RETRIES do
+        if not isActive(coin, hum) or os.clock() - startTime > MOVE_TIMEOUT then break end
+        if flatDistance(coin.Position, hrp.Position) < ARRIVE_DISTANCE then break end
+
+        local path = PathfindingService:CreatePath({
+            AgentRadius = 2,
+            AgentHeight = 5,
+            AgentCanJump = true,
+        })
+        local pathOk = pcall(function()
+            path:ComputeAsync(hrp.Position, coin.Position)
+        end)
+
+        if pathOk and path.Status == Enum.PathStatus.Success then
+            for _, wp in ipairs(path:GetWaypoints()) do
+                if not isActive(coin, hum) or os.clock() - startTime > MOVE_TIMEOUT then break end
+                -- 着けなかったら、そこで道を探し直す
+                if not walkToWaypoint(wp, hrp, hum, coin) then break end
+            end
+        else
+            -- 道が見つからないときは、コインへ直接向かってジャンプしながら進む
+            hum:MoveTo(coin.Position)
+            hum.Jump = true
+            local directStart = os.clock()
+            while isActive(coin, hum) and os.clock() - directStart < 2
+                and flatDistance(coin.Position, hrp.Position) >= ARRIVE_DISTANCE do
+                task.wait(0.05)
+            end
+        end
+    end
+
+    -- 最後は、コインの真上まで歩いて触れる
+    if isActive(coin, hum) then
+        hum:MoveTo(coin.Position)
+        local finalStart = os.clock()
+        while isActive(coin, hum) and os.clock() - finalStart < 2
+            and flatDistance(coin.Position, hrp.Position) > 1.5 do
+            task.wait(0.05)
+        end
+    end
+end
+
 task.spawn(function()
     while task.wait(LOOP_DELAY) do
         if FarmEnabled then
@@ -138,65 +227,17 @@ task.spawn(function()
                 end
 
                 farming = true
-                visitTries[coin] = (visitTries[coin] or 0) + 1
+                walkToCoin(coin, hrp, hum)
 
-                -- 壁をよけるため、道を探して曲がり角ごとに歩く
-                local path = PathfindingService:CreatePath({
-                    AgentRadius = 2,
-                    AgentHeight = 5,
-                    AgentCanJump = true,
-                })
-                local pathOk = pcall(function()
-                    path:ComputeAsync(hrp.Position, coin.Position)
-                end)
-                if pathOk and path.Status == Enum.PathStatus.Success then
-                    local pathStart = os.clock()
-                    for _, wp in ipairs(path:GetWaypoints()) do
-                        if not (FarmEnabled and coin.Parent and hum.Health > 0) then break end
-                        if os.clock() - pathStart > PATH_TIMEOUT then break end
-                        if wp.Action == Enum.PathWaypointAction.Jump then
-                            hum.Jump = true
-                        end
-                        hum:MoveTo(wp.Position)
-                        local wpStart = os.clock()
-                        while FarmEnabled and coin.Parent and hum.Health > 0
-                            and os.clock() - wpStart < 2 do
-                            local flatToWp = Vector3.new(
-                                wp.Position.X - hrp.Position.X,
-                                0,
-                                wp.Position.Z - hrp.Position.Z
-                            ).Magnitude
-                            if flatToWp < 2.5 then break end
-                            task.wait(0.05)
-                        end
-                    end
+                -- 着いたのにコインが残っていたら、ジャンプして触れる
+                if isActive(coin, hum) and flatDistance(coin.Position, hrp.Position) < ARRIVE_DISTANCE then
+                    hum.Jump = true
+                    task.wait(0.4)
                 end
 
-                -- 最後は、コインに向かって歩く
-                local startTime = os.clock()
-                local lastCheck = os.clock()
-                local lastPos = hrp.Position
-                hum:MoveTo(coin.Position)
-
-                while FarmEnabled and coin.Parent and hum.Health > 0
-                    and os.clock() - startTime < MOVE_TIMEOUT do
-                    local flat = Vector3.new(
-                        coin.Position.X - hrp.Position.X,
-                        0,
-                        coin.Position.Z - hrp.Position.Z
-                    ).Magnitude
-                    if flat < ARRIVE_DISTANCE then break end
-
-                    -- 1秒ほとんど動けていなければジャンプする(段差などで引っかかったとき)
-                    if os.clock() - lastCheck > 1 then
-                        if (hrp.Position - lastPos).Magnitude < 1 then
-                            hum.Jump = true
-                        end
-                        lastPos = hrp.Position
-                        lastCheck = os.clock()
-                    end
-
-                    task.wait(0.1)
+                -- 取れなかったときだけ、失敗として数える
+                if coin.Parent then
+                    visitTries[coin] = (visitTries[coin] or 0) + 1
                 end
             end)
         end
