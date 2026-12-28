@@ -31,13 +31,13 @@ local ESPEnabled = false
 local CoinEnabled = false
 
 -- コインの何スタッド下にテレポートするか(大きくしすぎると落下死の危険)
-local UNDER_OFFSET = 2
+local UNDER_OFFSET = 0
 -- 床が見つかったときは、床の表面から何スタッド下に潜るか(コインの高さに関係なく一定になる)
-local FLOOR_DEPTH = 1
+local FLOOR_DEPTH = 0
 -- コインの真下に向けて床を探す距離
-local FLOOR_RAY_LENGTH = 30
+local FLOOR_RAY_LENGTH = 0
 -- 虚空判定の高さより下には絶対に行かない安全マージン
-local SAFE_MARGIN = 30
+local SAFE_MARGIN = 0
 -- 1枚ごとの待機時間(秒)
 local COLLECT_DELAY = 0.2
 -- 地下での移動速度(スタッド/秒)。invalid positionが出る場合は小さくする
