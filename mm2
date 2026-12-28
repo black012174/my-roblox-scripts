@@ -160,6 +160,8 @@ local underground = false
 local returnCFrame = nil
 local lastChar = nil
 local currentTween = nil
+local waitingNextRound = false -- 死んだあと、次の試合まで回収を止めている間はtrue
+local roundEnded = false -- 待機中に、コインが一度なくなったか(試合が終わったか)
 local holdCFrame = nil -- 地下で今いる位置(毎フレーム固定する)
 local moveTarget = nil -- 向かっているコインの下の位置
 local visitTries = setmetatable({}, {__mode = "k"})
@@ -223,7 +225,7 @@ RunService.Stepped:Connect(function()
     if CoinEnabled and underground then
         local char = LocalPlayer.Character
         if char then
-            for _, part in ipairs(char:GetChildren()) do
+            for _, part in ipairs(char:GetDescendants()) do
                 if part:IsA("BasePart") then
                     part.CanCollide = false
                 end
@@ -274,10 +276,62 @@ local function returnToSurface()
     resetVisits()
 end
 
+-- 今マップにあるコインの数
+local function countCoins()
+    local n = 0
+    for _, map in ipairs(workspace:GetChildren()) do
+        local container = map:FindFirstChild("CoinContainer")
+        if container then
+            for _, coin in ipairs(container:GetChildren()) do
+                if coin:IsA("BasePart") then
+                    n = n + 1
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- 死んだら、次の試合が始まるまで回収を止める
+local function watchDeath(char)
+    local hum = char:WaitForChild("Humanoid", 10)
+    if hum then
+        hum.Died:Connect(function()
+            if CoinEnabled then
+                waitingNextRound = true
+                roundEnded = false
+                underground = false
+                returnCFrame = nil
+                holdCFrame = nil
+                moveTarget = nil
+                Notify("コイン自動回収", "死んだので次の試合まで回収を止めます", 3)
+            end
+        end)
+    end
+end
+
+if LocalPlayer.Character then
+    task.spawn(watchDeath, LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(watchDeath)
+
 task.spawn(function()
     while task.wait(COLLECT_DELAY) do
         if CoinEnabled then
             pcall(function()
+                -- 死んだあとは、コインが一度なくなり、再び出る(次の試合)まで待つ
+                if waitingNextRound then
+                    if countCoins() == 0 then
+                        roundEnded = true
+                    elseif roundEnded then
+                        waitingNextRound = false
+                        roundEnded = false
+                        resetVisits()
+                        Notify("コイン自動回収", "次の試合を検出したので回収を再開します", 3)
+                    end
+                    if waitingNextRound then return end
+                end
+
                 local char = LocalPlayer.Character
                 local hrp = char and char:FindFirstChild("HumanoidRootPart")
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -554,6 +608,10 @@ end)
 
 CoinButton.MouseButton1Click:Connect(function()
     CoinEnabled = not CoinEnabled
+    if CoinEnabled then
+        waitingNextRound = false
+        roundEnded = false
+    end
     setButtonState(CoinButton, "コイン回収", CoinEnabled)
     if not CoinEnabled then
         pcall(returnToSurface)
