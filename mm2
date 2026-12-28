@@ -32,6 +32,10 @@ local CoinEnabled = false
 
 -- コインの何スタッド下にテレポートするか(大きくしすぎると落下死の危険)
 local UNDER_OFFSET = 2
+-- 床が見つかったときは、床の表面から何スタッド下に潜るか(コインの高さに関係なく一定になる)
+local FLOOR_DEPTH = 1
+-- コインの真下に向けて床を探す距離
+local FLOOR_RAY_LENGTH = 30
 -- 虚空判定の高さより下には絶対に行かない安全マージン
 local SAFE_MARGIN = 30
 -- 1枚ごとの待機時間(秒)
@@ -321,6 +325,19 @@ task.spawn(function()
 
                 -- コインの真下の高さ。虚空に落ちて死なないよう下限を設ける
                 local targetY = coin.Position.Y - UNDER_OFFSET
+
+                -- コインの真下の床を探し、床の表面を基準に一定の深さにする
+                local rayParams = RaycastParams.new()
+                rayParams.FilterType = Enum.RaycastFilterType.Exclude
+                rayParams.FilterDescendantsInstances = {char, coin.Parent}
+                local rayResult = workspace:Raycast(
+                    coin.Position,
+                    Vector3.new(0, -FLOOR_RAY_LENGTH, 0),
+                    rayParams
+                )
+                if rayResult then
+                    targetY = rayResult.Position.Y - FLOOR_DEPTH
+                end
                 local floorLimit = workspace.FallenPartsDestroyHeight + SAFE_MARGIN
                 if floorLimit < coin.Position.Y and targetY < floorLimit then
                     targetY = floorLimit
