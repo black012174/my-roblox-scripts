@@ -1,10 +1,9 @@
--- MM2 役職ESP (モバイル用Gui)
+-- MM2 オートファーム (歩いてコインを集める / モバイル用Gui)
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -20,154 +19,19 @@ end
 
 -- 多重実行防止
 local guiParent = (gethui and gethui()) or CoreGui
-local old = guiParent:FindFirstChild("MM2_ESP_Coin_Gui")
+local old = guiParent:FindFirstChild("MM2_AutoFarm_Gui")
 if old then old:Destroy() end
-local oldFolder = guiParent:FindFirstChild("MM2_ESP_Folder")
-if oldFolder then oldFolder:Destroy() end
 
-local ESPEnabled = false
+local FarmEnabled = false
 
-local COLORS = {
-    Murderer = Color3.fromRGB(255, 0, 0),   -- 殺人者: 赤
-    Sheriff = Color3.fromRGB(0, 120, 255),  -- 保安官: 青
-    Innocent = Color3.fromRGB(0, 255, 0),   -- 無実: 緑
-    Gun = Color3.fromRGB(255, 220, 0),      -- 落ちている銃: 黄
-}
-
-----------------------------------------------------------------
--- 役職ESP (殺人者 / 保安官 / 無実)
-----------------------------------------------------------------
-local espFolder = Instance.new("Folder")
-espFolder.Name = "MM2_ESP_Folder"
-espFolder.Parent = guiParent
-
-local highlights = {}
-local roleCache = {}
-local lastFetch = 0
-
--- ゲームから全員の役職データを取得する
-local function fetchRoles()
-    local remote = ReplicatedStorage:FindFirstChild("GetPlayerData", true)
-    if remote and remote:IsA("RemoteFunction") then
-        local ok, data = pcall(function()
-            return remote:InvokeServer()
-        end)
-        if ok and type(data) == "table" then
-            roleCache = data
-        end
-    end
-end
-
-local function getRole(plr)
-    local data = roleCache[plr.Name]
-    if type(data) == "table" then
-        if data.Dead then return nil end
-        local r = data.Role
-        if r == "Murderer" then
-            return "Murderer"
-        elseif r == "Sheriff" or r == "Hero" then
-            return "Sheriff"
-        elseif r == "Innocent" then
-            return "Innocent"
-        end
-    end
-
-    -- 役職データが取れないときは、持っている道具から判定
-    local char = plr.Character
-    local backpack = plr:FindFirstChild("Backpack")
-    if (char and char:FindFirstChild("Knife")) or (backpack and backpack:FindFirstChild("Knife")) then
-        return "Murderer"
-    end
-    if (char and char:FindFirstChild("Gun")) or (backpack and backpack:FindFirstChild("Gun")) then
-        return "Sheriff"
-    end
-    return nil
-end
-
-local function removeHighlight(plr)
-    local data = highlights[plr]
-    if data then
-        if data.hl then data.hl:Destroy() end
-        highlights[plr] = nil
-    end
-end
-
--- 落ちている銃(保安官が死ぬとその場に落ちる)
-local gunHighlight = nil
-local gunTarget = nil
-
-local function removeGunHighlight()
-    if gunHighlight then gunHighlight:Destroy() end
-    gunHighlight = nil
-    gunTarget = nil
-end
-
-local function updateGunESP()
-    local gun = workspace:FindFirstChild("GunDrop") or workspace:FindFirstChild("GunDrop", true)
-    if gun and gun.Parent then
-        if gunTarget ~= gun or not gunHighlight or not gunHighlight.Parent then
-            removeGunHighlight()
-            local hl = Instance.new("Highlight")
-            hl.Adornee = gun
-            hl.FillColor = COLORS.Gun
-            hl.OutlineColor = COLORS.Gun
-            hl.FillTransparency = 0.3
-            hl.OutlineTransparency = 0
-            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-            hl.Parent = espFolder
-            gunHighlight = hl
-            gunTarget = gun
-        end
-    else
-        removeGunHighlight()
-    end
-end
-
-local function clearAllHighlights()
-    for plr in pairs(highlights) do
-        removeHighlight(plr)
-    end
-    removeGunHighlight()
-end
-
-local function updateESP()
-    for _, plr in ipairs(Players:GetPlayers()) do
-        local role = (plr ~= LocalPlayer) and getRole(plr) or nil
-        local char = plr.Character
-        if role and char and char:FindFirstChild("HumanoidRootPart") then
-            local data = highlights[plr]
-            if not data or data.role ~= role or data.char ~= char or not data.hl.Parent then
-                removeHighlight(plr)
-                local hl = Instance.new("Highlight")
-                hl.Adornee = char
-                hl.FillColor = COLORS[role]
-                hl.OutlineColor = COLORS[role]
-                hl.FillTransparency = 0.5
-                hl.OutlineTransparency = 0
-                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                hl.Parent = espFolder
-                highlights[plr] = {hl = hl, role = role, char = char}
-            end
-        else
-            removeHighlight(plr)
-        end
-    end
-end
-
-Players.PlayerRemoving:Connect(removeHighlight)
-
-task.spawn(function()
-    while task.wait(0.5) do
-        if ESPEnabled then
-            if os.clock() - lastFetch >= 1 then
-                lastFetch = os.clock()
-                fetchRoles()
-            end
-            pcall(updateESP)
-            pcall(updateGunESP)
-        end
-    end
-end)
+-- コインに着いたとみなす距離(横方向)
+local ARRIVE_DISTANCE = 3
+-- 1枚のコインに向かう最大時間(秒)
+local MOVE_TIMEOUT = 6
+-- 同じコインに何回まで挑戦するか(行けないコインで止まらないため)
+local MAX_TRIES = 2
+-- ループの待機時間(秒)
+local LOOP_DELAY = 0.1
 
 ----------------------------------------------------------------
 -- オートファーム本体
@@ -303,11 +167,12 @@ task.spawn(function()
         end
     end
 end)
+
 ----------------------------------------------------------------
 -- Gui (モバイル用)
 ----------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "MM2_ESP_Coin_Gui"
+ScreenGui.Name = "MM2_AutoFarm_Gui"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.Parent = guiParent
 
@@ -323,7 +188,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 36)
 Title.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 Title.BorderSizePixel = 0
-Title.Text = "MM2 ESP"
+Title.Text = "MM2 Auto Farm"
 Title.TextColor3 = Color3.fromRGB(255, 255, 255)
 Title.TextSize = 18
 Title.Font = Enum.Font.GothamBold
@@ -350,9 +215,9 @@ IconButton.Size = UDim2.new(0, 46, 0, 46)
 IconButton.Position = UDim2.new(0, 10, 0.5, -23)
 IconButton.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 IconButton.BorderSizePixel = 0
-IconButton.Text = "MM2"
+IconButton.Text = "Farm"
 IconButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-IconButton.TextSize = 15
+IconButton.TextSize = 14
 IconButton.Font = Enum.Font.GothamBold
 IconButton.Visible = false
 IconButton.Parent = ScreenGui
@@ -409,35 +274,38 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-local function makeButton(text, posY)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -20, 0, 46)
-    btn.Position = UDim2.new(0, 10, 0, posY)
-    btn.BackgroundColor3 = Color3.fromRGB(170, 50, 50)
-    btn.BorderSizePixel = 0
-    btn.Text = text .. ": OFF"
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.TextSize = 17
-    btn.Font = Enum.Font.GothamBold
-    btn.Parent = Main
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-    return btn
-end
+-- オートファームのON/OFFボタン
+local FarmButton = Instance.new("TextButton")
+FarmButton.Size = UDim2.new(1, -20, 0, 46)
+FarmButton.Position = UDim2.new(0, 10, 0, 46)
+FarmButton.BackgroundColor3 = Color3.fromRGB(170, 50, 50)
+FarmButton.BorderSizePixel = 0
+FarmButton.Text = "オートファーム: OFF"
+FarmButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+FarmButton.TextSize = 17
+FarmButton.Font = Enum.Font.GothamBold
+FarmButton.Parent = Main
+Instance.new("UICorner", FarmButton).CornerRadius = UDim.new(0, 8)
 
-local EspButton = makeButton("役職ESP", 46)
-
-local function setButtonState(btn, label, state)
-    btn.Text = label .. ": " .. (state and "ON" or "OFF")
-    btn.BackgroundColor3 = state and Color3.fromRGB(50, 160, 70) or Color3.fromRGB(170, 50, 50)
-end
-
-EspButton.MouseButton1Click:Connect(function()
-    ESPEnabled = not ESPEnabled
-    setButtonState(EspButton, "役職ESP", ESPEnabled)
-    if not ESPEnabled then
-        clearAllHighlights()
+FarmButton.MouseButton1Click:Connect(function()
+    FarmEnabled = not FarmEnabled
+    if FarmEnabled then
+        waitingNextRound = false
+        roundEnded = false
+        farming = false
+        resetVisits()
+    else
+        -- OFFにしたら、歩くのをその場で止める
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hrp and hum then
+            hum:MoveTo(hrp.Position)
+        end
     end
-    Notify("役職ESP", ESPEnabled and "ONにしました" or "OFFにしました", 2)
+    FarmButton.Text = "オートファーム: " .. (FarmEnabled and "ON" or "OFF")
+    FarmButton.BackgroundColor3 = FarmEnabled and Color3.fromRGB(50, 160, 70) or Color3.fromRGB(170, 50, 50)
+    Notify("オートファーム", FarmEnabled and "ONにしました" or "OFFにしました", 2)
 end)
 
 -- タイトル部分をドラッグして移動 (タッチ対応)
@@ -474,4 +342,4 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-Notify("MM2 ESP", "読み込み完了", 3)
+Notify("MM2 Auto Farm", "読み込み完了", 3)
