@@ -1,8 +1,6 @@
--- MM2 役職ESP + コイン自動回収 (モバイル用Gui)
+-- MM2 役職ESP (モバイル用Gui)
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
@@ -28,27 +26,12 @@ local oldFolder = guiParent:FindFirstChild("MM2_ESP_Folder")
 if oldFolder then oldFolder:Destroy() end
 
 local ESPEnabled = false
-local CoinEnabled = false
-
--- コインの何スタッド下にテレポートするか(大きくしすぎると落下死の危険)
-local UNDER_OFFSET = 0
--- 床が見つかったときは、床の表面から何スタッド下に潜るか(コインの高さに関係なく一定になる)
-local FLOOR_DEPTH = 0
--- コインの真下に向けて床を探す距離
-local FLOOR_RAY_LENGTH = 0
--- 虚空判定の高さより下には絶対に行かない安全マージン
-local SAFE_MARGIN = 0
--- 1枚ごとの待機時間(秒)
-local COLLECT_DELAY = 0.2
--- 地下での移動速度(スタッド/秒)。invalid positionが出る場合は小さくする
-local MOVE_SPEED = 35
--- 同じコインに何回まで挑戦するか(取れないコインで止まらないため)
-local MAX_TRIES = 3
 
 local COLORS = {
     Murderer = Color3.fromRGB(255, 0, 0),   -- 殺人者: 赤
     Sheriff = Color3.fromRGB(0, 120, 255),  -- 保安官: 青
     Innocent = Color3.fromRGB(0, 255, 0),   -- 無実: 緑
+    Gun = Color3.fromRGB(255, 220, 0),      -- 落ちている銃: 黄
 }
 
 ----------------------------------------------------------------
@@ -109,10 +92,42 @@ local function removeHighlight(plr)
     end
 end
 
+-- 落ちている銃(保安官が死ぬとその場に落ちる)
+local gunHighlight = nil
+local gunTarget = nil
+
+local function removeGunHighlight()
+    if gunHighlight then gunHighlight:Destroy() end
+    gunHighlight = nil
+    gunTarget = nil
+end
+
+local function updateGunESP()
+    local gun = workspace:FindFirstChild("GunDrop") or workspace:FindFirstChild("GunDrop", true)
+    if gun and gun.Parent then
+        if gunTarget ~= gun or not gunHighlight or not gunHighlight.Parent then
+            removeGunHighlight()
+            local hl = Instance.new("Highlight")
+            hl.Adornee = gun
+            hl.FillColor = COLORS.Gun
+            hl.OutlineColor = COLORS.Gun
+            hl.FillTransparency = 0.3
+            hl.OutlineTransparency = 0
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = espFolder
+            gunHighlight = hl
+            gunTarget = gun
+        end
+    else
+        removeGunHighlight()
+    end
+end
+
 local function clearAllHighlights()
     for plr in pairs(highlights) do
         removeHighlight(plr)
     end
+    removeGunHighlight()
 end
 
 local function updateESP()
@@ -149,297 +164,7 @@ task.spawn(function()
                 fetchRoles()
             end
             pcall(updateESP)
-        end
-    end
-end)
-
-----------------------------------------------------------------
--- コイン自動回収 (地面の下へテレポート)
-----------------------------------------------------------------
-local underground = false
-local returnCFrame = nil
-local lastChar = nil
-local currentTween = nil
-local waitingNextRound = false -- 死んだあと、次の試合まで回収を止めている間はtrue
-local roundEnded = false -- 待機中に、コインが一度なくなったか(試合が終わったか)
-local dbgCoinY, dbgTargetY, lastDebugNotify = 0, 0, 0 -- 位置ずれの確認用
-local holdCFrame = nil -- 地下で今いる位置(毎フレーム固定する)
-local moveTarget = nil -- 向かっているコインの下の位置
-local visitTries = setmetatable({}, {__mode = "k"})
-
-local function resetVisits()
-    visitTries = setmetatable({}, {__mode = "k"})
-end
-
--- まだ挑戦回数が残っている一番近いコインを返す
-local function getNearestCoin(hrp)
-    local nearest, nearestDist = nil, math.huge
-    for _, map in ipairs(workspace:GetChildren()) do
-        local container = map:FindFirstChild("CoinContainer")
-        if container then
-            for _, coin in ipairs(container:GetChildren()) do
-                if coin:IsA("BasePart") and coin.Parent and (visitTries[coin] or 0) < MAX_TRIES then
-                    local dist = (coin.Position - hrp.Position).Magnitude
-                    if dist < nearestDist then
-                        nearest, nearestDist = coin, dist
-                    end
-                end
-            end
-        end
-    end
-    return nearest
-end
-
--- 回収中はキャラの当たり判定を切り、押し出されて上に飛ばないようにする
-local function setNoCollide(char)
-    for _, part in ipairs(char:GetDescendants()) do
-        if part:IsA("BasePart") then
-            part.CanCollide = false
-        end
-    end
-end
-
--- 回収中は毎フレーム位置を直接決めて、勝手に浮き上がらないようにする
-RunService.Heartbeat:Connect(function(dt)
-    if CoinEnabled and underground and holdCFrame and moveTarget then
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if hrp then
-            -- 固定した高さから実際の高さがずれていたら通知する(原因調べ用)
-            if math.abs(hrp.Position.Y - holdCFrame.Position.Y) > 2
-                and os.clock() - lastDebugNotify > 3 then
-                lastDebugNotify = os.clock()
-                Notify(
-                    "位置ずれ",
-                    string.format(
-                        "実際Y:%.1f 固定Y:%.1f コインY:%.1f 目標Y:%.1f",
-                        hrp.Position.Y, holdCFrame.Position.Y, dbgCoinY, dbgTargetY
-                    ),
-                    6
-                )
-            end
-
-            local cur = holdCFrame.Position
-            local diff = moveTarget - cur
-            local step = MOVE_SPEED * dt
-            if diff.Magnitude <= step then
-                cur = moveTarget
-            else
-                cur = cur + diff.Unit * step
-            end
-            holdCFrame = CFrame.new(cur)
-            hrp.CFrame = holdCFrame
-            hrp.AssemblyLinearVelocity = Vector3.zero
-        end
-    end
-end)
-
--- Humanoidが毎フレーム当たり判定を元に戻すため、回収中は毎フレーム切り直す
--- (これをしないと、地下で床に押し出されて上に飛んでしまう)
-RunService.Stepped:Connect(function()
-    if CoinEnabled and underground then
-        local char = LocalPlayer.Character
-        if char then
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
-                end
-            end
-        end
-    end
-end)
-
--- 地下で落ちないように位置を保つ(固定すると触れた判定が飛ばないため、固定はしない)
-local function addFreeze(hrp)
-    if not hrp:FindFirstChild("MM2_Freeze") then
-        local bv = Instance.new("BodyVelocity")
-        bv.Name = "MM2_Freeze"
-        bv.Velocity = Vector3.zero
-        bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-        bv.Parent = hrp
-    end
-end
-
-local function removeFreeze(hrp)
-    local bv = hrp:FindFirstChild("MM2_Freeze")
-    if bv then bv:Destroy() end
-end
-
--- 地下から元の位置へ戻り、保持を解除する (OFFにしたとき用)
-local function returnToSurface()
-    if underground then
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if hrp then
-            if currentTween then
-                currentTween:Cancel()
-                currentTween = nil
-            end
-            removeFreeze(hrp)
-            local humanoid = char:FindFirstChildOfClass("Humanoid")
-            if humanoid then humanoid.PlatformStand = false end
-            if returnCFrame then
-                hrp.CFrame = returnCFrame
-            end
-            hrp.Anchored = false
-        end
-    end
-    underground = false
-    returnCFrame = nil
-    holdCFrame = nil
-    moveTarget = nil
-    resetVisits()
-end
-
--- 今マップにあるコインの数
-local function countCoins()
-    local n = 0
-    for _, map in ipairs(workspace:GetChildren()) do
-        local container = map:FindFirstChild("CoinContainer")
-        if container then
-            for _, coin in ipairs(container:GetChildren()) do
-                if coin:IsA("BasePart") then
-                    n = n + 1
-                end
-            end
-        end
-    end
-    return n
-end
-
--- 死んだら、次の試合が始まるまで回収を止める
-local function watchDeath(char)
-    local hum = char:WaitForChild("Humanoid", 10)
-    if hum then
-        hum.Died:Connect(function()
-            if CoinEnabled then
-                waitingNextRound = true
-                roundEnded = false
-                underground = false
-                returnCFrame = nil
-                holdCFrame = nil
-                moveTarget = nil
-                Notify("コイン自動回収", "死んだので次の試合まで回収を止めます", 3)
-            end
-        end)
-    end
-end
-
-if LocalPlayer.Character then
-    task.spawn(watchDeath, LocalPlayer.Character)
-end
-LocalPlayer.CharacterAdded:Connect(watchDeath)
-
-task.spawn(function()
-    while task.wait(COLLECT_DELAY) do
-        if CoinEnabled then
-            pcall(function()
-                -- 死んだあとは、コインが一度なくなり、再び出る(次の試合)まで待つ
-                if waitingNextRound then
-                    if countCoins() == 0 then
-                        roundEnded = true
-                    elseif roundEnded then
-                        waitingNextRound = false
-                        roundEnded = false
-                        resetVisits()
-                        Notify("コイン自動回収", "次の試合を検出したので回収を再開します", 3)
-                    end
-                    if waitingNextRound then return end
-                end
-
-                local char = LocalPlayer.Character
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                if not hrp or not hum or hum.Health <= 0 then return end
-
-                -- リスポーンした場合は状態をリセット
-                if char ~= lastChar then
-                    lastChar = char
-                    underground = false
-                    returnCFrame = nil
-                    holdCFrame = nil
-                    moveTarget = nil
-                    resetVisits()
-                end
-
-                local coin = getNearestCoin(hrp)
-                if not coin then
-                    -- 回収中にコインが無くなったら、キャラをリセットして待機所へ戻る
-                    if underground then
-                        underground = false
-                        returnCFrame = nil
-                        resetVisits()
-                        removeFreeze(hrp)
-                        holdCFrame = nil
-                        moveTarget = nil
-                        hum.PlatformStand = false
-                        hrp.Anchored = false
-                        Notify("コイン自動回収", "コインがなくなったので待機所へ戻ります", 3)
-                        hum.Health = 0
-                    end
-                    return
-                end
-
-                if not underground then
-                    returnCFrame = hrp.CFrame
-                    underground = true
-                end
-
-                setNoCollide(char)
-                hrp.Anchored = false
-                addFreeze(hrp)
-                hum.PlatformStand = true
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                hrp.AssemblyAngularVelocity = Vector3.zero
-
-                -- コインの真下の高さ。虚空に落ちて死なないよう下限を設ける
-                local targetY = coin.Position.Y - UNDER_OFFSET
-
-                -- コインの真下の床を探し、床の表面を基準に一定の深さにする
-                -- FLOOR_RAY_LENGTHが0以下のときは、床を探さずコインの高さをそのまま使う
-                if FLOOR_RAY_LENGTH > 0 then
-                    local rayParams = RaycastParams.new()
-                    rayParams.FilterType = Enum.RaycastFilterType.Exclude
-                    rayParams.FilterDescendantsInstances = {char, coin.Parent}
-                    local rayResult = workspace:Raycast(
-                        coin.Position,
-                        Vector3.new(0, -FLOOR_RAY_LENGTH, 0),
-                        rayParams
-                    )
-                    if rayResult then
-                        targetY = rayResult.Position.Y - FLOOR_DEPTH
-                    end
-                end
-                local floorLimit = workspace.FallenPartsDestroyHeight + SAFE_MARGIN
-                if floorLimit < coin.Position.Y and targetY < floorLimit then
-                    targetY = floorLimit
-                end
-
-                -- 瞬間移動ではなく、地下を滑らかに移動する
-                dbgCoinY = coin.Position.Y
-                dbgTargetY = targetY
-
-                if not holdCFrame then
-                    holdCFrame = CFrame.new(hrp.Position)
-                end
-                moveTarget = Vector3.new(coin.Position.X, targetY, coin.Position.Z)
-
-                -- 到着するまで待つ(最大5秒)
-                local waitStart = os.clock()
-                while CoinEnabled and moveTarget
-                    and (holdCFrame.Position - moveTarget).Magnitude > 0.5
-                    and os.clock() - waitStart < 5 do
-                    task.wait()
-                end
-
-                -- コインに触れた判定を送る
-                if firetouchinterest then
-                    firetouchinterest(hrp, coin, 0)
-                    firetouchinterest(hrp, coin, 1)
-                end
-
-                visitTries[coin] = (visitTries[coin] or 0) + 1
-            end)
+            pcall(updateGunESP)
         end
     end
 end)
@@ -453,7 +178,7 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.Parent = guiParent
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 220, 0, 200)
+Main.Size = UDim2.new(0, 220, 0, 104)
 Main.Position = UDim2.new(0.5, -110, 0.3, 0)
 Main.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
 Main.BorderSizePixel = 0
@@ -464,7 +189,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 36)
 Title.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 Title.BorderSizePixel = 0
-Title.Text = "MM2 ESP / Coin"
+Title.Text = "MM2 ESP"
 Title.TextColor3 = Color3.fromRGB(255, 255, 255)
 Title.TextSize = 18
 Title.Font = Enum.Font.GothamBold
@@ -566,52 +291,6 @@ local function makeButton(text, posY)
 end
 
 local EspButton = makeButton("役職ESP", 46)
-local CoinButton = makeButton("コイン回収", 98)
-
--- 移動速度を変えるボタン
-local SPEED_STEP = 5
-local SPEED_MIN = 5
-local SPEED_MAX = 100
-
-local SpeedLabel = Instance.new("TextLabel")
-SpeedLabel.Size = UDim2.new(0, 110, 0, 40)
-SpeedLabel.Position = UDim2.new(0, 10, 0, 152)
-SpeedLabel.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
-SpeedLabel.BorderSizePixel = 0
-SpeedLabel.Text = "速度: " .. MOVE_SPEED
-SpeedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-SpeedLabel.TextSize = 17
-SpeedLabel.Font = Enum.Font.GothamBold
-SpeedLabel.Parent = Main
-Instance.new("UICorner", SpeedLabel).CornerRadius = UDim.new(0, 8)
-
-local function makeSpeedButton(text, posX)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 38, 0, 40)
-    btn.Position = UDim2.new(0, posX, 0, 152)
-    btn.BackgroundColor3 = Color3.fromRGB(70, 90, 160)
-    btn.BorderSizePixel = 0
-    btn.Text = text
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.TextSize = 22
-    btn.Font = Enum.Font.GothamBold
-    btn.Parent = Main
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-    return btn
-end
-
-local SpeedDownButton = makeSpeedButton("−", 126)
-local SpeedUpButton = makeSpeedButton("+", 168)
-
-SpeedDownButton.MouseButton1Click:Connect(function()
-    MOVE_SPEED = math.max(SPEED_MIN, MOVE_SPEED - SPEED_STEP)
-    SpeedLabel.Text = "速度: " .. MOVE_SPEED
-end)
-
-SpeedUpButton.MouseButton1Click:Connect(function()
-    MOVE_SPEED = math.min(SPEED_MAX, MOVE_SPEED + SPEED_STEP)
-    SpeedLabel.Text = "速度: " .. MOVE_SPEED
-end)
 
 local function setButtonState(btn, label, state)
     btn.Text = label .. ": " .. (state and "ON" or "OFF")
@@ -625,19 +304,6 @@ EspButton.MouseButton1Click:Connect(function()
         clearAllHighlights()
     end
     Notify("役職ESP", ESPEnabled and "ONにしました" or "OFFにしました", 2)
-end)
-
-CoinButton.MouseButton1Click:Connect(function()
-    CoinEnabled = not CoinEnabled
-    if CoinEnabled then
-        waitingNextRound = false
-        roundEnded = false
-    end
-    setButtonState(CoinButton, "コイン回収", CoinEnabled)
-    if not CoinEnabled then
-        pcall(returnToSurface)
-    end
-    Notify("コイン自動回収", CoinEnabled and "ONにしました" or "OFFにしました", 2)
 end)
 
 -- タイトル部分をドラッグして移動 (タッチ対応)
@@ -674,4 +340,4 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-Notify("MM2 Script", "読み込み完了", 3)
+Notify("MM2 ESP", "読み込み完了", 3)
