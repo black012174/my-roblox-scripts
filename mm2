@@ -1,1 +1,471 @@
+-- MM2 役職ESP + コイン自動回収 (モバイル用Gui)
 
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local StarterGui = game:GetService("StarterGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function Notify(title, text, duration)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = title,
+            Text = text,
+            Duration = duration
+        })
+    end)
+end
+
+-- 多重実行防止
+local guiParent = (gethui and gethui()) or CoreGui
+local old = guiParent:FindFirstChild("MM2_ESP_Coin_Gui")
+if old then old:Destroy() end
+local oldFolder = guiParent:FindFirstChild("MM2_ESP_Folder")
+if oldFolder then oldFolder:Destroy() end
+
+local ESPEnabled = false
+local CoinEnabled = false
+
+-- コインの何スタッド下にテレポートするか(大きくしすぎると落下死の危険)
+local UNDER_OFFSET = 2
+-- 虚空判定の高さより下には絶対に行かない安全マージン
+local SAFE_MARGIN = 30
+-- 1枚ごとの待機時間(秒)
+local COLLECT_DELAY = 0.2
+-- 同じコインに何回まで挑戦するか(取れないコインで止まらないため)
+local MAX_TRIES = 3
+
+local COLORS = {
+    Murderer = Color3.fromRGB(255, 0, 0),   -- 殺人者: 赤
+    Sheriff = Color3.fromRGB(0, 120, 255),  -- 保安官: 青
+    Innocent = Color3.fromRGB(0, 255, 0),   -- 無実: 緑
+}
+
+----------------------------------------------------------------
+-- 役職ESP (殺人者 / 保安官 / 無実)
+----------------------------------------------------------------
+local espFolder = Instance.new("Folder")
+espFolder.Name = "MM2_ESP_Folder"
+espFolder.Parent = guiParent
+
+local highlights = {}
+local roleCache = {}
+local lastFetch = 0
+
+-- ゲームから全員の役職データを取得する
+local function fetchRoles()
+    local remote = ReplicatedStorage:FindFirstChild("GetPlayerData", true)
+    if remote and remote:IsA("RemoteFunction") then
+        local ok, data = pcall(function()
+            return remote:InvokeServer()
+        end)
+        if ok and type(data) == "table" then
+            roleCache = data
+        end
+    end
+end
+
+local function getRole(plr)
+    local data = roleCache[plr.Name]
+    if type(data) == "table" then
+        if data.Dead then return nil end
+        local r = data.Role
+        if r == "Murderer" then
+            return "Murderer"
+        elseif r == "Sheriff" or r == "Hero" then
+            return "Sheriff"
+        elseif r == "Innocent" then
+            return "Innocent"
+        end
+    end
+
+    -- 役職データが取れないときは、持っている道具から判定
+    local char = plr.Character
+    local backpack = plr:FindFirstChild("Backpack")
+    if (char and char:FindFirstChild("Knife")) or (backpack and backpack:FindFirstChild("Knife")) then
+        return "Murderer"
+    end
+    if (char and char:FindFirstChild("Gun")) or (backpack and backpack:FindFirstChild("Gun")) then
+        return "Sheriff"
+    end
+    return nil
+end
+
+local function removeHighlight(plr)
+    local data = highlights[plr]
+    if data then
+        if data.hl then data.hl:Destroy() end
+        highlights[plr] = nil
+    end
+end
+
+local function clearAllHighlights()
+    for plr in pairs(highlights) do
+        removeHighlight(plr)
+    end
+end
+
+local function updateESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local role = (plr ~= LocalPlayer) and getRole(plr) or nil
+        local char = plr.Character
+        if role and char and char:FindFirstChild("HumanoidRootPart") then
+            local data = highlights[plr]
+            if not data or data.role ~= role or data.char ~= char or not data.hl.Parent then
+                removeHighlight(plr)
+                local hl = Instance.new("Highlight")
+                hl.Adornee = char
+                hl.FillColor = COLORS[role]
+                hl.OutlineColor = COLORS[role]
+                hl.FillTransparency = 0.5
+                hl.OutlineTransparency = 0
+                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.Parent = espFolder
+                highlights[plr] = {hl = hl, role = role, char = char}
+            end
+        else
+            removeHighlight(plr)
+        end
+    end
+end
+
+Players.PlayerRemoving:Connect(removeHighlight)
+
+task.spawn(function()
+    while task.wait(0.5) do
+        if ESPEnabled then
+            if os.clock() - lastFetch >= 1 then
+                lastFetch = os.clock()
+                fetchRoles()
+            end
+            pcall(updateESP)
+        end
+    end
+end)
+
+----------------------------------------------------------------
+-- コイン自動回収 (地面の下へテレポート)
+----------------------------------------------------------------
+local underground = false
+local returnCFrame = nil
+local lastChar = nil
+local visitTries = setmetatable({}, {__mode = "k"})
+
+local function resetVisits()
+    visitTries = setmetatable({}, {__mode = "k"})
+end
+
+-- まだ挑戦回数が残っている一番近いコインを返す
+local function getNearestCoin(hrp)
+    local nearest, nearestDist = nil, math.huge
+    for _, map in ipairs(workspace:GetChildren()) do
+        local container = map:FindFirstChild("CoinContainer")
+        if container then
+            for _, coin in ipairs(container:GetChildren()) do
+                if coin:IsA("BasePart") and coin.Parent and (visitTries[coin] or 0) < MAX_TRIES then
+                    local dist = (coin.Position - hrp.Position).Magnitude
+                    if dist < nearestDist then
+                        nearest, nearestDist = coin, dist
+                    end
+                end
+            end
+        end
+    end
+    return nearest
+end
+
+-- 回収中はキャラの当たり判定を切り、押し出されて上に飛ばないようにする
+local function setNoCollide(char)
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+        end
+    end
+end
+
+-- 地下で落ちないように位置を保つ(固定すると触れた判定が飛ばないため、固定はしない)
+local function addFreeze(hrp)
+    if not hrp:FindFirstChild("MM2_Freeze") then
+        local bv = Instance.new("BodyVelocity")
+        bv.Name = "MM2_Freeze"
+        bv.Velocity = Vector3.zero
+        bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+        bv.Parent = hrp
+    end
+end
+
+local function removeFreeze(hrp)
+    local bv = hrp:FindFirstChild("MM2_Freeze")
+    if bv then bv:Destroy() end
+end
+
+-- 地下から元の位置へ戻り、保持を解除する (OFFにしたとき用)
+local function returnToSurface()
+    if underground then
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            removeFreeze(hrp)
+            if returnCFrame then
+                hrp.CFrame = returnCFrame
+            end
+            hrp.Anchored = false
+        end
+    end
+    underground = false
+    returnCFrame = nil
+    resetVisits()
+end
+
+task.spawn(function()
+    while task.wait(COLLECT_DELAY) do
+        if CoinEnabled then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if not hrp or not hum or hum.Health <= 0 then return end
+
+                -- リスポーンした場合は状態をリセット
+                if char ~= lastChar then
+                    lastChar = char
+                    underground = false
+                    returnCFrame = nil
+                    resetVisits()
+                end
+
+                local coin = getNearestCoin(hrp)
+                if not coin then
+                    -- 回収中にコインが無くなったら、キャラをリセットして待機所へ戻る
+                    if underground then
+                        underground = false
+                        returnCFrame = nil
+                        resetVisits()
+                        removeFreeze(hrp)
+                        hrp.Anchored = false
+                        Notify("コイン自動回収", "コインがなくなったので待機所へ戻ります", 3)
+                        hum.Health = 0
+                    end
+                    return
+                end
+
+                if not underground then
+                    returnCFrame = hrp.CFrame
+                    underground = true
+                end
+
+                setNoCollide(char)
+                hrp.Anchored = false
+                addFreeze(hrp)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+
+                -- コインの真下の高さ。虚空に落ちて死なないよう下限を設ける
+                local targetY = coin.Position.Y - UNDER_OFFSET
+                local floorLimit = workspace.FallenPartsDestroyHeight + SAFE_MARGIN
+                if floorLimit < coin.Position.Y and targetY < floorLimit then
+                    targetY = floorLimit
+                end
+
+                hrp.CFrame = CFrame.new(coin.Position.X, targetY, coin.Position.Z)
+
+                -- コインに触れた判定を送る
+                if firetouchinterest then
+                    firetouchinterest(hrp, coin, 0)
+                    firetouchinterest(hrp, coin, 1)
+                end
+
+                visitTries[coin] = (visitTries[coin] or 0) + 1
+            end)
+        end
+    end
+end)
+
+----------------------------------------------------------------
+-- Gui (モバイル用)
+----------------------------------------------------------------
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "MM2_ESP_Coin_Gui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = guiParent
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.new(0, 220, 0, 150)
+Main.Position = UDim2.new(0.5, -110, 0.3, 0)
+Main.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+Main.BorderSizePixel = 0
+Main.Parent = ScreenGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 36)
+Title.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+Title.BorderSizePixel = 0
+Title.Text = "MM2 ESP / Coin"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextSize = 18
+Title.Font = Enum.Font.GothamBold
+Title.Parent = Main
+Instance.new("UICorner", Title).CornerRadius = UDim.new(0, 10)
+
+-- 閉じるボタン(タイトルバー右)
+local CloseButton = Instance.new("TextButton")
+CloseButton.Size = UDim2.new(0, 30, 0, 28)
+CloseButton.Position = UDim2.new(1, -36, 0, 4)
+CloseButton.BackgroundColor3 = Color3.fromRGB(170, 50, 50)
+CloseButton.BorderSizePixel = 0
+CloseButton.Text = "−"
+CloseButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseButton.TextSize = 20
+CloseButton.Font = Enum.Font.GothamBold
+CloseButton.ZIndex = 2
+CloseButton.Parent = Main
+Instance.new("UICorner", CloseButton).CornerRadius = UDim.new(0, 6)
+
+-- 閉じたときに出る小さなアイコン
+local IconButton = Instance.new("TextButton")
+IconButton.Size = UDim2.new(0, 46, 0, 46)
+IconButton.Position = Main.Position
+IconButton.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+IconButton.BorderSizePixel = 0
+IconButton.Text = "MM2"
+IconButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+IconButton.TextSize = 15
+IconButton.Font = Enum.Font.GothamBold
+IconButton.Visible = false
+IconButton.Parent = ScreenGui
+Instance.new("UICorner", IconButton).CornerRadius = UDim.new(1, 0)
+
+CloseButton.MouseButton1Click:Connect(function()
+    IconButton.Position = Main.Position
+    Main.Visible = false
+    IconButton.Visible = true
+end)
+
+-- アイコンをドラッグして移動 / ほとんど動かさずに離したら(タップ)開く
+local ICON_DRAG_THRESHOLD = 8
+local iconDragging, iconMoved = false, false
+local iconDragStart, iconStartPos, iconDragInput
+
+IconButton.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        iconDragging = true
+        iconMoved = false
+        iconDragStart = input.Position
+        iconStartPos = IconButton.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                iconDragging = false
+                if not iconMoved then
+                    Main.Position = IconButton.Position
+                    IconButton.Visible = false
+                    Main.Visible = true
+                end
+            end
+        end)
+    end
+end)
+
+IconButton.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseMovement then
+        iconDragInput = input
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if iconDragging and input == iconDragInput then
+        local delta = input.Position - iconDragStart
+        if delta.Magnitude > ICON_DRAG_THRESHOLD then
+            iconMoved = true
+        end
+        if iconMoved then
+            IconButton.Position = UDim2.new(
+                iconStartPos.X.Scale, iconStartPos.X.Offset + delta.X,
+                iconStartPos.Y.Scale, iconStartPos.Y.Offset + delta.Y
+            )
+        end
+    end
+end)
+
+local function makeButton(text, posY)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -20, 0, 46)
+    btn.Position = UDim2.new(0, 10, 0, posY)
+    btn.BackgroundColor3 = Color3.fromRGB(170, 50, 50)
+    btn.BorderSizePixel = 0
+    btn.Text = text .. ": OFF"
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.TextSize = 17
+    btn.Font = Enum.Font.GothamBold
+    btn.Parent = Main
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+    return btn
+end
+
+local EspButton = makeButton("役職ESP", 46)
+local CoinButton = makeButton("コイン回収", 98)
+
+local function setButtonState(btn, label, state)
+    btn.Text = label .. ": " .. (state and "ON" or "OFF")
+    btn.BackgroundColor3 = state and Color3.fromRGB(50, 160, 70) or Color3.fromRGB(170, 50, 50)
+end
+
+EspButton.MouseButton1Click:Connect(function()
+    ESPEnabled = not ESPEnabled
+    setButtonState(EspButton, "役職ESP", ESPEnabled)
+    if not ESPEnabled then
+        clearAllHighlights()
+    end
+    Notify("役職ESP", ESPEnabled and "ONにしました" or "OFFにしました", 2)
+end)
+
+CoinButton.MouseButton1Click:Connect(function()
+    CoinEnabled = not CoinEnabled
+    setButtonState(CoinButton, "コイン回収", CoinEnabled)
+    if not CoinEnabled then
+        pcall(returnToSurface)
+    end
+    Notify("コイン自動回収", CoinEnabled and "ONにしました" or "OFFにしました", 2)
+end)
+
+-- タイトル部分をドラッグして移動 (タッチ対応)
+local dragging, dragStart, startPos, dragInput
+
+Title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = Main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+Title.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseMovement then
+        dragInput = input
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input == dragInput then
+        local delta = input.Position - dragStart
+        Main.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+Notify("MM2 Script", "読み込み完了", 3)
