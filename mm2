@@ -181,12 +181,12 @@ local function walkToCoin(coin, hrp, hum)
         end
     end
 
-    -- 最後は、コインの真上まで歩いて触れる
+    -- 最後は、コインへ歩いて触れる(止まらず次へ進めるよう、短く待つ)
     if isActive(coin, hum) then
         hum:MoveTo(coin.Position)
         local finalStart = os.clock()
-        while isActive(coin, hum) and os.clock() - finalStart < 2
-            and flatDistance(coin.Position, hrp.Position) > 1.5 do
+        while isActive(coin, hum) and os.clock() - finalStart < 0.8
+            and flatDistance(coin.Position, hrp.Position) > 2 do
             task.wait(0.05)
         end
     end
