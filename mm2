@@ -229,15 +229,14 @@ task.spawn(function()
                 farming = true
                 walkToCoin(coin, hrp, hum)
 
-                -- 着いたのにコインが残っていたら、ジャンプして触れる
-                if isActive(coin, hum) and flatDistance(coin.Position, hrp.Position) < ARRIVE_DISTANCE then
-                    hum.Jump = true
-                    task.wait(0.4)
-                end
-
-                -- 取れなかったときだけ、失敗として数える
+                -- コインが残っていても、着いたら待たずに次のコインへ進む
                 if coin.Parent then
-                    visitTries[coin] = (visitTries[coin] or 0) + 1
+                    if flatDistance(coin.Position, hrp.Position) < ARRIVE_DISTANCE then
+                        visitTries[coin] = MAX_TRIES
+                    else
+                        -- 着けなかったときだけ、失敗として数える
+                        visitTries[coin] = (visitTries[coin] or 0) + 1
+                    end
                 end
             end)
         end
