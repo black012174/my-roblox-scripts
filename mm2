@@ -31,13 +31,13 @@ local ESPEnabled = false
 local CoinEnabled = false
 
 -- コインの何スタッド下にテレポートするか(大きくしすぎると落下死の危険)
-local UNDER_OFFSET = 0
+local UNDER_OFFSET = 2
 -- 床が見つかったときは、床の表面から何スタッド下に潜るか(コインの高さに関係なく一定になる)
-local FLOOR_DEPTH = 0
+local FLOOR_DEPTH = 1
 -- コインの真下に向けて床を探す距離
-local FLOOR_RAY_LENGTH = 0
+local FLOOR_RAY_LENGTH = 30
 -- 虚空判定の高さより下には絶対に行かない安全マージン
-local SAFE_MARGIN = 0
+local SAFE_MARGIN = 30
 -- 1枚ごとの待機時間(秒)
 local COLLECT_DELAY = 0.2
 -- 地下での移動速度(スタッド/秒)。invalid positionが出る場合は小さくする
@@ -162,6 +162,7 @@ local lastChar = nil
 local currentTween = nil
 local waitingNextRound = false -- 死んだあと、次の試合まで回収を止めている間はtrue
 local roundEnded = false -- 待機中に、コインが一度なくなったか(試合が終わったか)
+local dbgCoinY, dbgTargetY, lastDebugNotify = 0, 0, 0 -- 位置ずれの確認用
 local holdCFrame = nil -- 地下で今いる位置(毎フレーム固定する)
 local moveTarget = nil -- 向かっているコインの下の位置
 local visitTries = setmetatable({}, {__mode = "k"})
@@ -204,6 +205,20 @@ RunService.Heartbeat:Connect(function(dt)
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         if hrp then
+            -- 固定した高さから実際の高さがずれていたら通知する(原因調べ用)
+            if math.abs(hrp.Position.Y - holdCFrame.Position.Y) > 2
+                and os.clock() - lastDebugNotify > 3 then
+                lastDebugNotify = os.clock()
+                Notify(
+                    "位置ずれ",
+                    string.format(
+                        "実際Y:%.1f 固定Y:%.1f コインY:%.1f 目標Y:%.1f",
+                        hrp.Position.Y, holdCFrame.Position.Y, dbgCoinY, dbgTargetY
+                    ),
+                    6
+                )
+            end
+
             local cur = holdCFrame.Position
             local diff = moveTarget - cur
             local step = MOVE_SPEED * dt
@@ -381,16 +396,19 @@ task.spawn(function()
                 local targetY = coin.Position.Y - UNDER_OFFSET
 
                 -- コインの真下の床を探し、床の表面を基準に一定の深さにする
-                local rayParams = RaycastParams.new()
-                rayParams.FilterType = Enum.RaycastFilterType.Exclude
-                rayParams.FilterDescendantsInstances = {char, coin.Parent}
-                local rayResult = workspace:Raycast(
-                    coin.Position,
-                    Vector3.new(0, -FLOOR_RAY_LENGTH, 0),
-                    rayParams
-                )
-                if rayResult then
-                    targetY = rayResult.Position.Y - FLOOR_DEPTH
+                -- FLOOR_RAY_LENGTHが0以下のときは、床を探さずコインの高さをそのまま使う
+                if FLOOR_RAY_LENGTH > 0 then
+                    local rayParams = RaycastParams.new()
+                    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+                    rayParams.FilterDescendantsInstances = {char, coin.Parent}
+                    local rayResult = workspace:Raycast(
+                        coin.Position,
+                        Vector3.new(0, -FLOOR_RAY_LENGTH, 0),
+                        rayParams
+                    )
+                    if rayResult then
+                        targetY = rayResult.Position.Y - FLOOR_DEPTH
+                    end
                 end
                 local floorLimit = workspace.FallenPartsDestroyHeight + SAFE_MARGIN
                 if floorLimit < coin.Position.Y and targetY < floorLimit then
@@ -398,6 +416,9 @@ task.spawn(function()
                 end
 
                 -- 瞬間移動ではなく、地下を滑らかに移動する
+                dbgCoinY = coin.Position.Y
+                dbgTargetY = targetY
+
                 if not holdCFrame then
                     holdCFrame = CFrame.new(hrp.Position)
                 end
