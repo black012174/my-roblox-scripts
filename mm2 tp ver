@@ -188,7 +188,7 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.Parent = guiParent
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 220, 0, 104)
+Main.Size = UDim2.new(0, 220, 0, 148)
 Main.Position = UDim2.new(0.5, -110, 0.3, 0)
 Main.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
 Main.BorderSizePixel = 0
@@ -297,6 +297,54 @@ FarmButton.TextSize = 17
 FarmButton.Font = Enum.Font.GothamBold
 FarmButton.Parent = Main
 Instance.new("UICorner", FarmButton).CornerRadius = UDim.new(0, 8)
+
+-- テレポート間隔を変えるボタン(「−」で短く=速く、「+」で長く=遅く)
+local DELAY_STEP = 0.1
+local DELAY_MIN = 0.1
+local DELAY_MAX = 3
+
+local DelayLabel = Instance.new("TextLabel")
+DelayLabel.Size = UDim2.new(0, 110, 0, 40)
+DelayLabel.Position = UDim2.new(0, 10, 0, 100)
+DelayLabel.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+DelayLabel.BorderSizePixel = 0
+DelayLabel.Text = string.format("間隔: %.1f秒", TELEPORT_DELAY)
+DelayLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+DelayLabel.TextSize = 16
+DelayLabel.Font = Enum.Font.GothamBold
+DelayLabel.Parent = Main
+Instance.new("UICorner", DelayLabel).CornerRadius = UDim.new(0, 8)
+
+local function makeDelayButton(text, posX)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 38, 0, 40)
+    btn.Position = UDim2.new(0, posX, 0, 100)
+    btn.BackgroundColor3 = Color3.fromRGB(70, 90, 160)
+    btn.BorderSizePixel = 0
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.TextSize = 22
+    btn.Font = Enum.Font.GothamBold
+    btn.Parent = Main
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+    return btn
+end
+
+local DelayDownButton = makeDelayButton("−", 126)
+local DelayUpButton = makeDelayButton("+", 168)
+
+local function setDelay(value)
+    TELEPORT_DELAY = math.floor(math.clamp(value, DELAY_MIN, DELAY_MAX) * 10 + 0.5) / 10
+    DelayLabel.Text = string.format("間隔: %.1f秒", TELEPORT_DELAY)
+end
+
+DelayDownButton.MouseButton1Click:Connect(function()
+    setDelay(TELEPORT_DELAY - DELAY_STEP)
+end)
+
+DelayUpButton.MouseButton1Click:Connect(function()
+    setDelay(TELEPORT_DELAY + DELAY_STEP)
+end)
 
 FarmButton.MouseButton1Click:Connect(function()
     FarmEnabled = not FarmEnabled
