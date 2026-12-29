@@ -145,12 +145,10 @@ task.spawn(function()
                     firetouchinterest(hrp, coin, 1)
                 end
 
-                task.wait(TELEPORT_DELAY)
+                -- 同じコインへ戻らないよう、テレポートしたらすぐ「済み」にする
+                visitTries[coin] = MAX_TRIES
 
-                -- 取れなかったときだけ、失敗として数える
-                if coin.Parent then
-                    visitTries[coin] = (visitTries[coin] or 0) + 1
-                end
+                task.wait(TELEPORT_DELAY)
             end)
         end
     end
