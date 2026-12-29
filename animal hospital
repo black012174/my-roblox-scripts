@@ -1,340 +1,40 @@
-local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
-local CollectionService = game:GetService("CollectionService")
-local UserInputService = game:GetService("UserInputService")
-local LocalPlayer = Players.LocalPlayer
+local player = game:GetService("Players").LocalPlayer
 
 local function Notify(title, text, duration)
-	pcall(function()
-		StarterGui:SetCore("SendNotification", {
-			Title = title,
-			Text = text,
-			Duration = duration
-		})
-	end)
+    StarterGui:SetCore("SendNotification", { Title = title, Text = text, Duration = duration })
 end
 
--- 以前のGUIと表示を片付ける
-for _, key in ipairs({ "AH_Cleanup", "AH_CheckInCleanup", "AH_AllCleanup" }) do
-	if getgenv()[key] then
-		pcall(getgenv()[key])
-	end
-end
-
-local KEYWORDS = { "anomaly", "anomalous", "skinwalker", "isfake", "impostor" }
--- 上にあるものほど優先。有効になった操作から実行する
-local STEPS = {
-	{ part = "Form", label = "スタンプ" },
-	{ part = "Camera", label = "写真撮影" },
-	{ part = "Computer", label = "患者登録" },
-	{ part = "Printer", label = "バッジ印刷" },
-	{ part = "PatientBadgeBase", label = "バッジ受け取り" },
-}
-
-local alive = true
-local espEnabled = false
-local running, cancelled = false, false
-local highlights = {}
-local connections = {}
-
--- ===== アノマリー候補ESP =====
-local function hasKeyword(text)
-	text = string.lower(tostring(text))
-	for _, word in ipairs(KEYWORDS) do
-		if string.find(text, word, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
-local function isActive(value)
-	return value ~= nil and value ~= false and value ~= 0 and value ~= ""
-end
-
-local function getCandidates()
-	local list = {}
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("Humanoid") or obj:IsA("AnimationController") then
-			local model = obj.Parent
-			if model and model:IsA("Model") and not Players:GetPlayerFromCharacter(model) then
-				table.insert(list, model)
-			end
-		end
-	end
-	return list
-end
-
--- 判定しないキャラ(他にも誤判定があれば名前を追加)
-local IGNORE_NAMES = { Doctor = true, Barney = true }
-
-local function isAnomaly(model)
-	if IGNORE_NAMES[model.Name]
-		or CollectionService:HasTag(model, "SkinwalkerIgnore")
-		or CollectionService:HasTag(model, "Unique") then
-		return false
-	end
-	if hasKeyword(model.Name) then
-		return true
-	end
-	local objects = model:GetDescendants()
-	table.insert(objects, model)
-	for _, obj in ipairs(objects) do
-		for name, value in pairs(obj:GetAttributes()) do
-			if isActive(value) and (hasKeyword(name) or (type(value) == "string" and hasKeyword(value))) then
-				return true
-			end
-		end
-		for _, tag in ipairs(CollectionService:GetTags(obj)) do
-			-- SkinwalkerIgnoreは「対象外」の目印なので除く
-			if tag ~= "SkinwalkerIgnore" and hasKeyword(tag) then
-				return true
-			end
-		end
-		if obj:IsA("ValueBase") then
-			local value = obj.Value
-			if isActive(value) and (hasKeyword(obj.Name) or (type(value) == "string" and hasKeyword(value))) then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function clearHighlights()
-	for model, highlight in pairs(highlights) do
-		highlight:Destroy()
-		highlights[model] = nil
-	end
-end
-
--- ===== GUI =====
 local gui = Instance.new("ScreenGui")
-gui.Name = "AH_All"
+gui.Name = "AH_PrinterScan"
 gui.ResetOnSpawn = false
-gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+gui.Parent = player:WaitForChild("PlayerGui")
 
-local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(200, 250)
-frame.Position = UDim2.new(1, -220, 0.15, 0)
-frame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
-frame.Parent = gui
-Instance.new("UICorner", frame)
+local button = Instance.new("TextButton")
+button.Size = UDim2.fromOffset(150, 45)
+button.Position = UDim2.new(0, 20, 0.2, 0)
+button.Text = "プリンター調査"
+button.TextSize = 18
+button.Parent = gui
 
-local function makeButton(className, text, y, color)
-	local button = Instance.new(className)
-	button.Size = UDim2.new(1, -20, 0, 35)
-	button.Position = UDim2.fromOffset(10, y)
-	button.BackgroundColor3 = color
-	button.TextColor3 = Color3.new(1, 1, 1)
-	button.Font = Enum.Font.GothamBold
-	button.TextSize = 14
-	button.Text = text
-	button.Parent = frame
-	Instance.new("UICorner", button)
-	return button
-end
+button.Activated:Connect(function()
+    local misc = workspace:FindFirstChild("Misc")
+    local checkIn = misc and misc:FindFirstChild("CheckIn")
+    if not checkIn then
+        Notify("失敗", "受付が見つかりません", 3)
+        return
+    end
 
-local title = makeButton("TextLabel", "≡ Animal Hospital", 5, Color3.fromRGB(50, 50, 60))
-local start = makeButton("TextButton", "受付する", 45, Color3.fromRGB(50, 140, 70))
-local stop = makeButton("TextButton", "中止", 85, Color3.fromRGB(150, 50, 50))
-local esp = makeButton("TextButton", "ESP: OFF", 125, Color3.fromRGB(150, 50, 50))
-local dump = makeButton("TextButton", "調査データをコピー", 165, Color3.fromRGB(50, 90, 150))
-local close = makeButton("TextButton", "閉じる", 205, Color3.fromRGB(80, 80, 80))
+    local lines = {}
+    for _, obj in ipairs(checkIn:GetDescendants()) do
+        local name = obj:GetFullName()
+        if obj:IsA("ProximityPrompt") then
+            table.insert(lines, "Prompt | " .. name .. " | " .. obj.ActionText .. " | 有効=" .. tostring(obj.Enabled))
+        elseif obj:IsA("ClickDetector") or obj:IsA("Tool") or string.find(name, "Badge") or string.find(name, "Printer") then
+            table.insert(lines, obj.ClassName .. " | " .. name)
+        end
+    end
 
--- タッチでドラッグ
-local dragInput, dragStart, startPos
-title.Active = true
-table.insert(connections, title.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.Touch then
-		dragInput, dragStart, startPos = input, input.Position, frame.Position
-	end
-end))
-table.insert(connections, UserInputService.InputChanged:Connect(function(input)
-	if input == dragInput then
-		local delta = input.Position - dragStart
-		frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-	end
-end))
-table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-	if input == dragInput then
-		dragInput = nil
-	end
-end))
-
-local function updateEsp()
-	local found = {}
-	for _, model in ipairs(getCandidates()) do
-		if isAnomaly(model) then
-			found[model] = true
-			if not highlights[model] then
-				local h = Instance.new("Highlight")
-				h.Adornee = model
-				h.FillColor = Color3.fromRGB(255, 0, 0)
-				h.FillTransparency = 0.5
-				h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-				h.Parent = gui
-				highlights[model] = h
-				Notify("アノマリー候補", model.Name, 3)
-			end
-		end
-	end
-	for model, highlight in pairs(highlights) do
-		if not found[model] then
-			highlight:Destroy()
-			highlights[model] = nil
-		end
-	end
-end
-
--- ===== 受付 =====
-local function getPrompt(partName)
-	local misc = workspace:FindFirstChild("Misc")
-	local checkIn = misc and misc:FindFirstChild("CheckIn")
-	local part = checkIn and checkIn:FindFirstChild(partName)
-	local prompt = part and part:FindFirstChild("PP")
-	if prompt and prompt:IsA("ProximityPrompt") then
-		return prompt
-	end
-	return nil
-end
-
-local function holdPrompt(prompt)
-	local oldSight = prompt.RequiresLineOfSight
-	prompt.RequiresLineOfSight = false
-	prompt:InputHoldBegin()
-	task.wait(prompt.HoldDuration + 0.2)
-	prompt:InputHoldEnd()
-	prompt.RequiresLineOfSight = oldSight
-end
-
--- バッジを渡す相手(近くで「Talk」が有効なNPC)を探す
-local function getPatientPrompt()
-	local character = LocalPlayer.Character
-	local root = character and character:FindFirstChild("HumanoidRootPart")
-	local npcs = workspace:FindFirstChild("NPCs")
-	if not root or not npcs then return nil end
-	local best, bestDistance = nil, math.huge
-	for _, npc in ipairs(npcs:GetChildren()) do
-		local prompt = npc:FindFirstChild("PP")
-		if not IGNORE_NAMES[npc.Name] and npc:IsA("Model") and prompt
-			and prompt:IsA("ProximityPrompt") and prompt.Enabled then
-			local distance = (npc:GetPivot().Position - root.Position).Magnitude
-			if distance <= prompt.MaxActivationDistance + 3 and distance < bestDistance then
-				best, bestDistance = prompt, distance
-			end
-		end
-	end
-	return best
-end
-
-start.Activated:Connect(function()
-	if running then return end
-	running = true
-	cancelled = false
-	start.Text = "実行中..."
-
-	local tries = {}
-	local badgeTaken = false
-	local lastProgress = os.clock()
-
-	while not cancelled do
-		local acted = false
-
-		if badgeTaken then
-			local prompt = getPatientPrompt()
-			if prompt then
-				Notify("受付", prompt.Parent.Name .. "に渡します", 3)
-				holdPrompt(prompt)
-				Notify("受付", "操作が終わりました。渡せたか確認してください", 4)
-				break
-			end
-		else
-			for _, step in ipairs(STEPS) do
-				local prompt = getPrompt(step.part)
-				if prompt and prompt.Enabled and (tries[step.part] or 0) < 2 then
-					Notify("受付", step.label, 2)
-					tries[step.part] = (tries[step.part] or 0) + 1
-					holdPrompt(prompt)
-					task.wait(1.5)
-					if step.part == "PatientBadgeBase" then
-						badgeTaken = true
-					end
-					acted = true
-					break
-				end
-			end
-		end
-
-		if acted then
-			lastProgress = os.clock()
-		elseif os.clock() - lastProgress > 30 then
-			Notify("停止", "30秒間、次の操作がありませんでした", 4)
-			break
-		end
-		task.wait(0.3)
-	end
-
-	running = false
-	start.Text = "受付する"
+    setclipboard(table.concat(lines, "\n"))
+    Notify("コピー完了", #lines .. "行", 3)
 end)
-
-stop.Activated:Connect(function()
-	cancelled = true
-end)
-
-esp.Activated:Connect(function()
-	espEnabled = not espEnabled
-	esp.Text = espEnabled and "ESP: ON" or "ESP: OFF"
-	esp.BackgroundColor3 = espEnabled and Color3.fromRGB(50, 140, 70) or Color3.fromRGB(150, 50, 50)
-	if espEnabled then
-		updateEsp()
-	else
-		clearHighlights()
-	end
-end)
-
-dump.Activated:Connect(function()
-	local lines = {}
-	for _, model in ipairs(getCandidates()) do
-		table.insert(lines, "== " .. model:GetFullName())
-		local objects = model:GetDescendants()
-		table.insert(objects, model)
-		for _, obj in ipairs(objects) do
-			for name, value in pairs(obj:GetAttributes()) do
-				table.insert(lines, obj.Name .. " @" .. name .. " = " .. tostring(value))
-			end
-			for _, tag in ipairs(CollectionService:GetTags(obj)) do
-				table.insert(lines, obj.Name .. " #" .. tag)
-			end
-			if obj:IsA("ValueBase") then
-				table.insert(lines, obj.Name .. " : " .. tostring(obj.Value))
-			end
-		end
-	end
-	setclipboard(table.concat(lines, "\n"))
-	Notify("コピー完了", #lines .. "行コピーしました", 3)
-end)
-
-getgenv().AH_AllCleanup = function()
-	alive = false
-	cancelled = true
-	clearHighlights()
-	for _, connection in ipairs(connections) do
-		connection:Disconnect()
-	end
-	gui:Destroy()
-end
-
-close.Activated:Connect(getgenv().AH_AllCleanup)
-
-task.spawn(function()
-	while alive do
-		if espEnabled then
-			updateEsp()
-		end
-		task.wait(1)
-	end
-end)
-
-Notify("Animal Hospital", "読み込み完了", 3)
