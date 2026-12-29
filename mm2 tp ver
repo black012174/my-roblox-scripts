@@ -1,9 +1,10 @@
--- MM2 オートファーム テレポート版 (モバイル用Gui)
+-- MM2 オートファーム スライド版 (モバイル用Gui)
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
+local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -103,7 +104,7 @@ local function watchDeath(char)
                 waitingNextRound = true
                 roundEnded = false
                 farming = false
-                Notify("テレポートファーム", "死んだので次の試合まで止めます", 3)
+                Notify("スライドファーム", "死んだので次の試合まで止めます", 3)
             end
         end)
     end
@@ -126,7 +127,7 @@ task.spawn(function()
                         waitingNextRound = false
                         roundEnded = false
                         resetVisits()
-                        Notify("テレポートファーム", "次の試合を検出したので再開します", 3)
+                        Notify("スライドファーム", "次の試合を検出したので再開します", 3)
                     end
                     if waitingNextRound then return end
                 end
@@ -140,7 +141,7 @@ task.spawn(function()
                 if farming and isBagFull() then
                     farming = false
                     resetVisits()
-                    Notify("テレポートファーム", "バッグがいっぱいなので待機所へ戻ります", 3)
+                    Notify("スライドファーム", "バッグがいっぱいなので待機所へ戻ります", 3)
                     hum.Health = 0
                     return
                 end
@@ -151,7 +152,7 @@ task.spawn(function()
                     if farming then
                         farming = false
                         resetVisits()
-                        Notify("テレポートファーム", "コインがなくなったので待機所へ戻ります", 3)
+                        Notify("スライドファーム", "コインがなくなったので待機所へ戻ります", 3)
                         hum.Health = 0
                     end
                     return
@@ -159,8 +160,14 @@ task.spawn(function()
 
                 farming = true
 
-                -- コインの位置へテレポートする
-                hrp.CFrame = CFrame.new(coin.Position)
+                -- コインの位置へスライドする
+                local tweenInfo = TweenInfo.new(TELEPORT_DELAY, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+                local tween = TweenService:Create(hrp, tweenInfo, {
+                    CFrame = CFrame.new(coin.Position)
+                })
+                tween:Play()
+                tween.Completed:Wait()
+
                 hrp.AssemblyLinearVelocity = Vector3.zero
                 hrp.AssemblyAngularVelocity = Vector3.zero
 
@@ -170,10 +177,8 @@ task.spawn(function()
                     firetouchinterest(hrp, coin, 1)
                 end
 
-                -- 同じコインへ戻らないよう、テレポートしたらすぐ「済み」にする
+                -- 同じコインへ戻らないよう、「済み」にする
                 visitTries[coin] = MAX_TRIES
-
-                task.wait(TELEPORT_DELAY)
             end)
         end
     end
@@ -199,7 +204,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 36)
 Title.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 Title.BorderSizePixel = 0
-Title.Text = "MM2 TP Farm"
+Title.Text = "MM2 Slide Farm"
 Title.TextColor3 = Color3.fromRGB(255, 255, 255)
 Title.TextSize = 18
 Title.Font = Enum.Font.GothamBold
@@ -226,7 +231,7 @@ IconButton.Size = UDim2.new(0, 46, 0, 46)
 IconButton.Position = UDim2.new(0, 10, 0.5, -23)
 IconButton.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 IconButton.BorderSizePixel = 0
-IconButton.Text = "TP"
+IconButton.Text = "SL"
 IconButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 IconButton.TextSize = 15
 IconButton.Font = Enum.Font.GothamBold
@@ -291,14 +296,14 @@ FarmButton.Size = UDim2.new(1, -20, 0, 46)
 FarmButton.Position = UDim2.new(0, 10, 0, 46)
 FarmButton.BackgroundColor3 = Color3.fromRGB(170, 50, 50)
 FarmButton.BorderSizePixel = 0
-FarmButton.Text = "TPファーム: OFF"
+FarmButton.Text = "スライドファーム: OFF"
 FarmButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 FarmButton.TextSize = 17
 FarmButton.Font = Enum.Font.GothamBold
 FarmButton.Parent = Main
 Instance.new("UICorner", FarmButton).CornerRadius = UDim.new(0, 8)
 
--- テレポート間隔を変えるボタン(「−」で短く=速く、「+」で長く=遅く)
+-- スライド間隔を変えるボタン(「−」で短く=速く、「+」で長く=遅く)
 local DELAY_STEP = 0.1
 local DELAY_MIN = 0.1
 local DELAY_MAX = 3
@@ -354,9 +359,9 @@ FarmButton.MouseButton1Click:Connect(function()
         farming = false
         resetVisits()
     end
-    FarmButton.Text = "TPファーム: " .. (FarmEnabled and "ON" or "OFF")
+    FarmButton.Text = "スライドファーム: " .. (FarmEnabled and "ON" or "OFF")
     FarmButton.BackgroundColor3 = FarmEnabled and Color3.fromRGB(50, 160, 70) or Color3.fromRGB(170, 50, 50)
-    Notify("テレポートファーム", FarmEnabled and "ONにしました" or "OFFにしました", 2)
+    Notify("スライドファーム", FarmEnabled and "ONにしました" or "OFFにしました", 2)
 end)
 
 -- タイトル部分をドラッグして移動 (タッチ対応)
@@ -393,4 +398,4 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-Notify("MM2 TP Farm", "読み込み完了", 3)
+Notify("MM2 Slide Farm", "読み込み完了", 3)
