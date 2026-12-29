@@ -22,11 +22,13 @@ for _, key in ipairs({ "AH_Cleanup", "AH_CheckInCleanup", "AH_AllCleanup" }) do
 end
 
 local KEYWORDS = { "anomaly", "anomalous", "skinwalker", "isfake", "impostor" }
+-- 上にあるものほど優先。有効になった操作から実行する
 local STEPS = {
-	{ part = "Camera", label = "写真撮影", wait = 3 },
-	{ part = "Computer", label = "患者登録", wait = 2 },
-	{ part = "Printer", label = "バッジ印刷", wait = 3 },
-	{ part = "PatientBadgeBase", label = "バッジ受け取り", wait = 0.5 },
+	{ part = "Form", label = "スタンプ" },
+	{ part = "Camera", label = "写真撮影" },
+	{ part = "Computer", label = "患者登録" },
+	{ part = "Printer", label = "バッジ印刷" },
+	{ part = "PatientBadgeBase", label = "バッジ受け取り" },
 }
 
 local alive = true
@@ -63,7 +65,15 @@ local function getCandidates()
 	return list
 end
 
+-- 判定しないキャラ(他にも誤判定があれば名前を追加)
+local IGNORE_NAMES = { Doctor = true, Barney = true }
+
 local function isAnomaly(model)
+	if IGNORE_NAMES[model.Name]
+		or CollectionService:HasTag(model, "SkinwalkerIgnore")
+		or CollectionService:HasTag(model, "Unique") then
+		return false
+	end
 	if hasKeyword(model.Name) then
 		return true
 	end
@@ -76,7 +86,8 @@ local function isAnomaly(model)
 			end
 		end
 		for _, tag in ipairs(CollectionService:GetTags(obj)) do
-			if hasKeyword(tag) then
+			-- SkinwalkerIgnoreは「対象外」の目印なので除く
+			if tag ~= "SkinwalkerIgnore" and hasKeyword(tag) then
 				return true
 			end
 		end
@@ -197,32 +208,73 @@ local function holdPrompt(prompt)
 	prompt.RequiresLineOfSight = oldSight
 end
 
+-- バッジを渡す相手(近くで「Talk」が有効なNPC)を探す
+local function getPatientPrompt()
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local npcs = workspace:FindFirstChild("NPCs")
+	if not root or not npcs then return nil end
+	local best, bestDistance = nil, math.huge
+	for _, npc in ipairs(npcs:GetChildren()) do
+		local prompt = npc:FindFirstChild("PP")
+		if not IGNORE_NAMES[npc.Name] and npc:IsA("Model") and prompt
+			and prompt:IsA("ProximityPrompt") and prompt.Enabled then
+			local distance = (npc:GetPivot().Position - root.Position).Magnitude
+			if distance <= prompt.MaxActivationDistance + 3 and distance < bestDistance then
+				best, bestDistance = prompt, distance
+			end
+		end
+	end
+	return best
+end
+
 start.Activated:Connect(function()
 	if running then return end
 	running = true
 	cancelled = false
 	start.Text = "実行中..."
 
-	local completed = true
-	for _, step in ipairs(STEPS) do
-		if cancelled then
-			completed = false
+	local tries = {}
+	local badgeTaken = false
+	local lastProgress = os.clock()
+
+	while not cancelled do
+		local acted = false
+
+		if badgeTaken then
+			local prompt = getPatientPrompt()
+			if prompt then
+				Notify("受付", prompt.Parent.Name .. "に渡します", 3)
+				holdPrompt(prompt)
+				Notify("受付", "操作が終わりました。渡せたか確認してください", 4)
+				break
+			end
+		else
+			for _, step in ipairs(STEPS) do
+				local prompt = getPrompt(step.part)
+				if prompt and prompt.Enabled and (tries[step.part] or 0) < 2 then
+					Notify("受付", step.label, 2)
+					tries[step.part] = (tries[step.part] or 0) + 1
+					holdPrompt(prompt)
+					task.wait(1.5)
+					if step.part == "PatientBadgeBase" then
+						badgeTaken = true
+					end
+					acted = true
+					break
+				end
+			end
+		end
+
+		if acted then
+			lastProgress = os.clock()
+		elseif os.clock() - lastProgress > 30 then
+			Notify("停止", "30秒間、次の操作がありませんでした", 4)
 			break
 		end
-		local prompt = getPrompt(step.part)
-		if not prompt or not prompt.Enabled then
-			Notify("停止", step.label .. "が今は操作できません", 4)
-			completed = false
-			break
-		end
-		Notify("受付", step.label, 2)
-		holdPrompt(prompt)
-		task.wait(step.wait)
+		task.wait(0.3)
 	end
 
-	if completed then
-		Notify("受付", "操作が終わりました。患者にバッジを渡してください", 4)
-	end
 	running = false
 	start.Text = "受付する"
 end)
