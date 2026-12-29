@@ -1,4 +1,4 @@
--- MM2 オートファーム スライド版 (モバイル用Gui)
+-- MM2 オートファーム スライド版 (モバイル用Gui) 一定速度対応
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -25,8 +25,8 @@ if old then old:Destroy() end
 
 local FarmEnabled = false
 
--- 1枚ごとの待機時間(秒)。短くするほど速いが、見つかりやすくなる
-local TELEPORT_DELAY = 0.6
+-- 一定速度 (スタッド/秒)。例: 10〜20
+local SPEED = 15
 -- 取れなかったコインに何回まで挑戦するか(行けないコインで止まらないため)
 local MAX_TRIES = 3
 -- ループの待機時間(秒)
@@ -160,8 +160,11 @@ task.spawn(function()
 
                 farming = true
 
-                -- コインの位置へスライドする
-                local tweenInfo = TweenInfo.new(TELEPORT_DELAY, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+                -- 距離から一定速度でスライド時間を計算
+                local distance = (coin.Position - hrp.Position).Magnitude
+                local duration = math.clamp(distance / SPEED, 0.05, 8)
+
+                local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
                 local tween = TweenService:Create(hrp, tweenInfo, {
                     CFrame = CFrame.new(coin.Position)
                 })
@@ -303,24 +306,24 @@ FarmButton.Font = Enum.Font.GothamBold
 FarmButton.Parent = Main
 Instance.new("UICorner", FarmButton).CornerRadius = UDim.new(0, 8)
 
--- スライド間隔を変えるボタン(「−」で短く=速く、「+」で長く=遅く)
-local DELAY_STEP = 0.1
-local DELAY_MIN = 0.1
-local DELAY_MAX = 3
+-- 速度調整ボタン (10〜20)
+local SPEED_STEP = 1
+local SPEED_MIN = 10
+local SPEED_MAX = 20
 
-local DelayLabel = Instance.new("TextLabel")
-DelayLabel.Size = UDim2.new(0, 110, 0, 40)
-DelayLabel.Position = UDim2.new(0, 10, 0, 100)
-DelayLabel.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
-DelayLabel.BorderSizePixel = 0
-DelayLabel.Text = string.format("間隔: %.1f秒", TELEPORT_DELAY)
-DelayLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-DelayLabel.TextSize = 16
-DelayLabel.Font = Enum.Font.GothamBold
-DelayLabel.Parent = Main
-Instance.new("UICorner", DelayLabel).CornerRadius = UDim.new(0, 8)
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.Size = UDim2.new(0, 110, 0, 40)
+SpeedLabel.Position = UDim2.new(0, 10, 0, 100)
+SpeedLabel.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+SpeedLabel.BorderSizePixel = 0
+SpeedLabel.Text = string.format("速度: %d", SPEED)
+SpeedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+SpeedLabel.TextSize = 16
+SpeedLabel.Font = Enum.Font.GothamBold
+SpeedLabel.Parent = Main
+Instance.new("UICorner", SpeedLabel).CornerRadius = UDim.new(0, 8)
 
-local function makeDelayButton(text, posX)
+local function makeSpeedButton(text, posX)
     local btn = Instance.new("TextButton")
     btn.Size = UDim2.new(0, 38, 0, 40)
     btn.Position = UDim2.new(0, posX, 0, 100)
@@ -335,20 +338,20 @@ local function makeDelayButton(text, posX)
     return btn
 end
 
-local DelayDownButton = makeDelayButton("−", 126)
-local DelayUpButton = makeDelayButton("+", 168)
+local SpeedDownButton = makeSpeedButton("−", 126)
+local SpeedUpButton = makeSpeedButton("+", 168)
 
-local function setDelay(value)
-    TELEPORT_DELAY = math.floor(math.clamp(value, DELAY_MIN, DELAY_MAX) * 10 + 0.5) / 10
-    DelayLabel.Text = string.format("間隔: %.1f秒", TELEPORT_DELAY)
+local function setSpeed(value)
+    SPEED = math.clamp(math.floor(value + 0.5), SPEED_MIN, SPEED_MAX)
+    SpeedLabel.Text = string.format("速度: %d", SPEED)
 end
 
-DelayDownButton.MouseButton1Click:Connect(function()
-    setDelay(TELEPORT_DELAY - DELAY_STEP)
+SpeedDownButton.MouseButton1Click:Connect(function()
+    setSpeed(SPEED - SPEED_STEP)
 end)
 
-DelayUpButton.MouseButton1Click:Connect(function()
-    setDelay(TELEPORT_DELAY + DELAY_STEP)
+SpeedUpButton.MouseButton1Click:Connect(function()
+    setSpeed(SPEED + SPEED_STEP)
 end)
 
 FarmButton.MouseButton1Click:Connect(function()
@@ -398,4 +401,4 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
-Notify("MM2 Slide Farm", "読み込み完了", 3)
+Notify("MM2 Slide Farm", "読み込み完了 (一定速度)", 3)
