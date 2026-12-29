@@ -1,0 +1,25 @@
+local player = game:GetService("Players").LocalPlayer
+local gui = Instance.new("ScreenGui", player:WaitForChild("PlayerGui"))
+local button = Instance.new("TextButton", gui)
+button.Size = UDim2.fromOffset(160, 50)
+button.Position = UDim2.new(0, 20, 0.3, 0)
+button.Text = "コピー"
+button.TextSize = 18
+
+button.Activated:Connect(function()
+    local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local lines = {}
+    for _, p in ipairs(workspace:GetDescendants()) do
+        if p:IsA("ProximityPrompt") then
+            local part = p.Parent
+            local pos = part:IsA("Attachment") and part.WorldPosition or part:IsA("PVInstance") and part:GetPivot().Position
+            if pos and (pos - root.Position).Magnitude < 20 then
+                table.insert(lines, p:GetFullName() .. " | " .. p.ActionText .. " | " .. p.ObjectText .. " | " .. p.HoldDuration)
+            end
+        end
+    end
+    setclipboard(table.concat(lines, "\n"))
+    game:GetService("StarterGui"):SetCore("SendNotification", { Title = "コピー完了", Text = #lines .. "件", Duration = 3 })
+    gui:Destroy()
+end)
