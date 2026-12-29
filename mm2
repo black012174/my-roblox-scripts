@@ -85,6 +85,22 @@ local function getNearestCoin(hrp)
     return nearest
 end
 
+-- コインのバッグがいっぱいか(ゲーム画面の「Full」表示が出ているか)を調べる
+local function isBagFull()
+    local ok, full = pcall(function()
+        local bags = LocalPlayer.PlayerGui.MainGUI.Game.CoinBags.Container
+        for _, bag in ipairs(bags:GetChildren()) do
+            local fullMark = bag:FindFirstChild("Full")
+            if bag:IsA("GuiObject") and bag.Visible
+                and fullMark and fullMark:IsA("GuiObject") and fullMark.Visible then
+                return true
+            end
+        end
+        return false
+    end)
+    return ok and full
+end
+
 -- 死んだら、次の試合が始まるまでファームを止める
 local function watchDeath(char)
     local hum = char:WaitForChild("Humanoid", 10)
@@ -213,6 +229,15 @@ task.spawn(function()
                 local hrp = char and char:FindFirstChild("HumanoidRootPart")
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 if not hrp or not hum or hum.Health <= 0 then return end
+
+                -- バッグがいっぱいになったら、リセットして待機所へ戻る
+                if farming and isBagFull() then
+                    farming = false
+                    resetVisits()
+                    Notify("オートファーム", "バッグがいっぱいなので待機所へ戻ります", 3)
+                    hum.Health = 0
+                    return
+                end
 
                 local coin = getNearestCoin(hrp)
                 if not coin then
